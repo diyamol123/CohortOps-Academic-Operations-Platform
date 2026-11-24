@@ -1,0 +1,20 @@
+Vulnerability totals:
+{
+  "info": 0,
+  "low": 0,
+  "moderate": 9,
+  "high": 0,
+  "critical": 0,
+  "total": 9
+}
+
+Affected packages:
+@eslint/config-array | severity=moderate | direct=false | fixAvailable=true
+@typescript-eslint/eslint-plugin | severity=moderate | direct=false | fixAvailable=true
+@typescript-eslint/parser | severity=moderate | direct=false | fixAvailable=true
+@typescript-eslint/type-utils | severity=moderate | direct=false | fixAvailable=true
+@typescript-eslint/typescript-estree | severity=moderate | direct=false | fixAvailable=true
+@typescript-eslint/utils | severity=moderate | direct=false | fixAvailable=true
+eslint | severity=moderate | direct=true | fixAvailable=true
+minimatch | severity=moderate | direct=false | fixAvailable=true
+typescript-eslint | severity=moderate | direct=true | fixAvailable=true

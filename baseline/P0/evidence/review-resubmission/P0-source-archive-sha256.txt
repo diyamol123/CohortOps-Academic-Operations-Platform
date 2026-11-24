@@ -1,0 +1,2 @@
+d269978443c68fd3fd4e52877e1a1947b5bdb9c1cfef871466781ecec0bfff23  /Users/dainjose/Downloads/AA004_Phase_0_Extracted_Baseline_v1.0.zip
+-rw-r--r--@ 1 dainjose  staff   157K 16 Nov 16:30 /Users/dainjose/Downloads/AA004_Phase_0_Extracted_Baseline_v1.0.zip

@@ -1,0 +1,14 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.11.0, pytest-9.2.0, pluggy-1.7.0 -- /Users/dainjose/Downloads/AA004_P0_Baseline/.venv-p0/bin/python
+cachedir: .pytest_cache
+rootdir: /Users/dainjose/Downloads/AA004_P0_Baseline/source
+plugins: langsmith-0.16.1, anyio-4.16.0
+collecting ... collected 5 items
+
+backend/tests/test_llm_service.py::test_valid_gemini_response PASSED     [ 20%]
+backend/tests/test_llm_service.py::test_ambiguous_input_is_passed_as_facts PASSED [ 40%]
+backend/tests/test_llm_service.py::test_timeout_uses_deterministic_fallback PASSED [ 60%]
+backend/tests/test_llm_service.py::test_invalid_output_uses_deterministic_fallback PASSED [ 80%]
+backend/tests/test_llm_service.py::test_incomplete_case_edge_case PASSED [100%]
+
+============================== 5 passed in 0.01s ===============================

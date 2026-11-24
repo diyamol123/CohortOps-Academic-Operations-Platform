@@ -1,0 +1,2 @@
+Node version: v24.19.0
+npm version: 11.17.0

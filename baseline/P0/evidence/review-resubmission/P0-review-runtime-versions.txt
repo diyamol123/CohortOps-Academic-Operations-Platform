@@ -1,0 +1,11 @@
+P0 REVIEW RESUBMISSION — RUNTIME INFORMATION
+Tue Nov 24 18:00:01 IST 2026
+ProductName:		macOS
+ProductVersion:		15.5
+BuildVersion:		24F74
+Python 3.11.0
+v24.19.0
+11.17.0
+
+SOURCE DIRECTORY:
+/Users/dainjose/Downloads/AA004_P0_Baseline
