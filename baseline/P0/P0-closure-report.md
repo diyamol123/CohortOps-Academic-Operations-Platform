@@ -11,6 +11,7 @@
 - Original source implementation preserved during verification.
 - Fresh source Repomix generated at `verification/P0_Fresh_Repomix.xml`.
 - Repomix contains 59 files.
+- The fresh Repomix was generated from the verified `source/` directory and corresponds to the source manifest SHA-256 recorded in `BASELINE_IDENTITY.md`.
 - Virtual environment, node_modules and frontend dist excluded.
 
 ## 2. Backend verification
@@ -30,6 +31,9 @@
 | P0-INCOMPLETE | REQUEST_MORE_INFO | PASS |
 
 All three API requests returned HTTP 200 with LLM disabled.
+
+- **V-00.1:** Normal and priority workflows passed; the priority score was 100.
+- **V-00.2:** Incomplete-input recommendation and matching audit workflow were verified.
 
 ## 4. Audit verification
 
@@ -77,6 +81,8 @@ Note: npm reported 9 moderate dependency vulnerabilities. No automatic dependenc
 - `P0_Fresh_Repomix.xml`
 
 Historical dependency and frontend logs have been retained.
+
+Supporting API responses, audit records, screenshots, runtime information, dependency logs, frontend build/lint logs and LLM fallback verification are included in `baseline/P0/evidence/`.
 
 ## 8. Limitations and outstanding review
 
