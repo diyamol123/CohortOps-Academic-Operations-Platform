@@ -1,0 +1,42 @@
+P0 LLM FALLBACK AND MODEL-ERROR VERIFICATION
+Date: 2026-11-16
+Environment: Python 3.11.0, .venv-p0
+Source files modified: No
+
+1. Focused test command:
+python -m pytest backend/tests/test_llm_service.py -v
+
+Result: 5 passed in 0.01s
+
+Covered:
+- Valid Gemini response (mocked)
+- Ambiguous input passed as facts
+- Timeout deterministic fallback
+- Invalid output deterministic fallback
+- Incomplete case edge case
+
+2. Additional runtime fallback checks:
+Executed generate_explanation() with a synthetic test input and mocked model failures.
+No real Gemini API request was made.
+
+Results:
+- Missing API key -> MISSING_API_KEY: PASS
+- Unsupported provider -> UNSUPPORTED_PROVIDER: PASS
+- Quota exceeded -> QUOTA_EXCEEDED: PASS
+- General model error -> ERROR: PASS
+
+All four checks confirmed:
+- Original deterministic explanation was preserved.
+- fallback_used was True.
+
+3. Existing P0 workflow verification:
+LLM_ENABLED=false.
+Three acceptance scenarios returned HTTP 200:
+- P0-NORMAL -> NORMAL_FOLLOWUP
+- P0-PRIORITY -> PRIORITY_OUTREACH
+- P0-INCOMPLETE -> REQUEST_MORE_INFO
+
+All three reported LLM status DISABLED and llm_used false.
+Their deterministic recommendations were preserved.
+
+No source-code changes were made during these checks.

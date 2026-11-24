@@ -1,0 +1,859 @@
+[
+  {
+    "case": "P0-NORMAL",
+    "http_status": 200,
+    "expected_workflow_id": "f9e07d4d-1aa9-4cab-8d05-dee135a9af83",
+    "expected_recommendation": "NORMAL_FOLLOWUP",
+    "audit_response": {
+      "audit_reference": "AUDIT-f9e07d4d-1aa9-4cab-8d05-dee135a9af83",
+      "workflow_id": "f9e07d4d-1aa9-4cab-8d05-dee135a9af83",
+      "timestamp": "2026-11-16T11:50:48.703577+00:00",
+      "input_reference": "P0-NORMAL",
+      "agent_sequence": [
+        "Case Intake Agent",
+        "Attendance Agent",
+        "Engagement Agent",
+        "Support Load Agent",
+        "Student Support Decision Agent"
+      ],
+      "agent_outputs": [
+        {
+          "agent_name": "Case Intake Agent",
+          "status": "COMPLETED",
+          "summary": "Case validated and normalized successfully.",
+          "score": 0,
+          "flag": "VALID",
+          "evidence": [
+            {
+              "source": "student_case",
+              "detail": "attendance_rate was supplied",
+              "value": "95.0"
+            },
+            {
+              "source": "student_case",
+              "detail": "missed_submissions was supplied",
+              "value": "0"
+            },
+            {
+              "source": "student_case",
+              "detail": "engagement_status was supplied",
+              "value": "EngagementStatus.ACTIVE"
+            },
+            {
+              "source": "student_case",
+              "detail": "unresolved_support_tickets was supplied",
+              "value": "0"
+            }
+          ],
+          "output_data": {
+            "case_id": "P0-NORMAL",
+            "missing_fields": [],
+            "normalized_indicator_count": 0
+          }
+        },
+        {
+          "agent_name": "Attendance Agent",
+          "status": "COMPLETED",
+          "summary": "No attendance concern was identified by the demo thresholds.",
+          "score": 0,
+          "flag": "NONE",
+          "evidence": [
+            {
+              "source": "student_case.attendance_rate",
+              "detail": "Supplied attendance rate: 95.0%.",
+              "value": 95.0
+            },
+            {
+              "source": "attendance_demo_thresholds",
+              "detail": "Demo assumptions: below 75% is high concern; 75% to below 85% is moderate concern; 85% or above has no attendance concern.",
+              "value": null
+            }
+          ],
+          "output_data": {
+            "attendance_rate": 95.0,
+            "threshold_type": "demo_assumption",
+            "high_threshold": 75,
+            "moderate_threshold": 85
+          }
+        },
+        {
+          "agent_name": "Engagement Agent",
+          "status": "COMPLETED",
+          "summary": "No inactivity concern was identified by the demo thresholds.",
+          "score": 0,
+          "flag": "NONE",
+          "evidence": [
+            {
+              "source": "student_case.days_since_last_activity",
+              "detail": "Days since last recorded activity: 2.",
+              "value": 2
+            },
+            {
+              "source": "student_case.engagement_status",
+              "detail": "Supplied engagement status: active.",
+              "value": "active"
+            },
+            {
+              "source": "engagement_demo_thresholds",
+              "detail": "Demo assumptions: 14 or more days is high concern; 7 to 13 days is moderate concern; below 7 days has no inactivity concern.",
+              "value": null
+            }
+          ],
+          "output_data": {
+            "days_since_last_activity": 2,
+            "engagement_status": "active",
+            "threshold_type": "demo_assumption",
+            "high_threshold_days": 14,
+            "moderate_threshold_days": 7,
+            "inconsistencies": []
+          }
+        },
+        {
+          "agent_name": "Support Load Agent",
+          "status": "COMPLETED",
+          "summary": "Missed submissions and unresolved tickets evaluated.",
+          "score": 0,
+          "flag": "NONE",
+          "evidence": [
+            {
+              "source": "student_case.missed_submissions",
+              "detail": "Missed submissions: 0.",
+              "value": 0
+            },
+            {
+              "source": "student_case.unresolved_support_tickets",
+              "detail": "Unresolved support tickets: 0.",
+              "value": 0
+            },
+            {
+              "source": "support_load_demo_thresholds",
+              "detail": "Demo assumptions: 2 or more missed submissions = high (30 points); 1 = moderate (15 points). 2 or more unresolved tickets = high (20 points); 1 = moderate (10 points).",
+              "value": null
+            }
+          ],
+          "output_data": {
+            "missed_submissions_flag": "NONE",
+            "unresolved_tickets_flag": "NONE",
+            "missing_fields": [],
+            "threshold_type": "demo_assumption"
+          }
+        },
+        {
+          "agent_name": "Student Support Decision Agent",
+          "status": "COMPLETED",
+          "summary": "Recommendation: NORMAL_FOLLOWUP; priority score: 0.",
+          "score": 0,
+          "flag": "NORMAL",
+          "evidence": [
+            {
+              "source": "student_case",
+              "detail": "attendance_rate was supplied",
+              "value": "95.0"
+            },
+            {
+              "source": "student_case",
+              "detail": "missed_submissions was supplied",
+              "value": "0"
+            },
+            {
+              "source": "student_case",
+              "detail": "engagement_status was supplied",
+              "value": "EngagementStatus.ACTIVE"
+            },
+            {
+              "source": "student_case",
+              "detail": "unresolved_support_tickets was supplied",
+              "value": "0"
+            },
+            {
+              "source": "student_case.attendance_rate",
+              "detail": "Supplied attendance rate: 95.0%.",
+              "value": 95.0
+            },
+            {
+              "source": "attendance_demo_thresholds",
+              "detail": "Demo assumptions: below 75% is high concern; 75% to below 85% is moderate concern; 85% or above has no attendance concern.",
+              "value": null
+            },
+            {
+              "source": "student_case.days_since_last_activity",
+              "detail": "Days since last recorded activity: 2.",
+              "value": 2
+            },
+            {
+              "source": "student_case.engagement_status",
+              "detail": "Supplied engagement status: active.",
+              "value": "active"
+            },
+            {
+              "source": "engagement_demo_thresholds",
+              "detail": "Demo assumptions: 14 or more days is high concern; 7 to 13 days is moderate concern; below 7 days has no inactivity concern.",
+              "value": null
+            },
+            {
+              "source": "student_case.missed_submissions",
+              "detail": "Missed submissions: 0.",
+              "value": 0
+            },
+            {
+              "source": "student_case.unresolved_support_tickets",
+              "detail": "Unresolved support tickets: 0.",
+              "value": 0
+            },
+            {
+              "source": "support_load_demo_thresholds",
+              "detail": "Demo assumptions: 2 or more missed submissions = high (30 points); 1 = moderate (15 points). 2 or more unresolved tickets = high (20 points); 1 = moderate (10 points).",
+              "value": null
+            }
+          ],
+          "output_data": {
+            "action": "NORMAL_FOLLOWUP",
+            "priority_band": "NORMAL",
+            "reasons": [
+              "No major support concern was identified.",
+              "Normal follow-up is appropriate based on the available evidence."
+            ],
+            "triggered_rules": [
+              "RULE-05-NORMAL-FOLLOWUP"
+            ]
+          }
+        }
+      ],
+      "triggered_rules": [
+        "RULE-05-NORMAL-FOLLOWUP"
+      ],
+      "final_recommendation": {
+        "action": "NORMAL_FOLLOWUP",
+        "priority_score": 0,
+        "priority_band": "NORMAL",
+        "reasons": [
+          "No major support concern was identified.",
+          "Normal follow-up is appropriate based on the available evidence."
+        ],
+        "triggered_rules": [
+          "RULE-05-NORMAL-FOLLOWUP"
+        ],
+        "evidence": [
+          {
+            "source": "student_case",
+            "detail": "attendance_rate was supplied",
+            "value": "95.0"
+          },
+          {
+            "source": "student_case",
+            "detail": "missed_submissions was supplied",
+            "value": "0"
+          },
+          {
+            "source": "student_case",
+            "detail": "engagement_status was supplied",
+            "value": "EngagementStatus.ACTIVE"
+          },
+          {
+            "source": "student_case",
+            "detail": "unresolved_support_tickets was supplied",
+            "value": "0"
+          },
+          {
+            "source": "student_case.attendance_rate",
+            "detail": "Supplied attendance rate: 95.0%.",
+            "value": 95.0
+          },
+          {
+            "source": "attendance_demo_thresholds",
+            "detail": "Demo assumptions: below 75% is high concern; 75% to below 85% is moderate concern; 85% or above has no attendance concern.",
+            "value": null
+          },
+          {
+            "source": "student_case.days_since_last_activity",
+            "detail": "Days since last recorded activity: 2.",
+            "value": 2
+          },
+          {
+            "source": "student_case.engagement_status",
+            "detail": "Supplied engagement status: active.",
+            "value": "active"
+          },
+          {
+            "source": "engagement_demo_thresholds",
+            "detail": "Demo assumptions: 14 or more days is high concern; 7 to 13 days is moderate concern; below 7 days has no inactivity concern.",
+            "value": null
+          },
+          {
+            "source": "student_case.missed_submissions",
+            "detail": "Missed submissions: 0.",
+            "value": 0
+          },
+          {
+            "source": "student_case.unresolved_support_tickets",
+            "detail": "Unresolved support tickets: 0.",
+            "value": 0
+          },
+          {
+            "source": "support_load_demo_thresholds",
+            "detail": "Demo assumptions: 2 or more missed submissions = high (30 points); 1 = moderate (15 points). 2 or more unresolved tickets = high (20 points); 1 = moderate (10 points).",
+            "value": null
+          }
+        ],
+        "agent_output_refs": [
+          "Case Intake Agent",
+          "Attendance Agent",
+          "Engagement Agent",
+          "Support Load Agent"
+        ]
+      },
+      "errors": [],
+      "node_trace": [
+        "Case Intake Agent",
+        "Attendance Agent",
+        "Engagement Agent",
+        "Support Load Agent",
+        "Student Support Decision Agent",
+        "Route: LOW_RISK",
+        "Explanation Node",
+        "Audit Node"
+      ],
+      "llm_metadata": {
+        "llm_used": false,
+        "provider": "gemini",
+        "model": "gemini-3.5-flash-lite",
+        "status": "DISABLED",
+        "fallback_used": true,
+        "validation_status": "NOT_RUN",
+        "error_category": null
+      }
+    }
+  },
+  {
+    "case": "P0-PRIORITY",
+    "http_status": 200,
+    "expected_workflow_id": "0373c53c-661b-43d4-86fc-e435bd1ab035",
+    "expected_recommendation": "PRIORITY_OUTREACH",
+    "audit_response": {
+      "audit_reference": "AUDIT-0373c53c-661b-43d4-86fc-e435bd1ab035",
+      "workflow_id": "0373c53c-661b-43d4-86fc-e435bd1ab035",
+      "timestamp": "2026-11-16T11:50:48.706469+00:00",
+      "input_reference": "P0-PRIORITY",
+      "agent_sequence": [
+        "Case Intake Agent",
+        "Attendance Agent",
+        "Engagement Agent",
+        "Support Load Agent",
+        "Student Support Decision Agent"
+      ],
+      "agent_outputs": [
+        {
+          "agent_name": "Case Intake Agent",
+          "status": "COMPLETED",
+          "summary": "Case validated and normalized successfully.",
+          "score": 0,
+          "flag": "VALID",
+          "evidence": [
+            {
+              "source": "student_case",
+              "detail": "attendance_rate was supplied",
+              "value": "68.0"
+            },
+            {
+              "source": "student_case",
+              "detail": "missed_submissions was supplied",
+              "value": "3"
+            },
+            {
+              "source": "student_case",
+              "detail": "engagement_status was supplied",
+              "value": "EngagementStatus.INACTIVE"
+            },
+            {
+              "source": "student_case",
+              "detail": "unresolved_support_tickets was supplied",
+              "value": "2"
+            }
+          ],
+          "output_data": {
+            "case_id": "P0-PRIORITY",
+            "missing_fields": [],
+            "normalized_indicator_count": 0
+          }
+        },
+        {
+          "agent_name": "Attendance Agent",
+          "status": "COMPLETED",
+          "summary": "Attendance is below the high-concern demo threshold.",
+          "score": 30,
+          "flag": "HIGH",
+          "evidence": [
+            {
+              "source": "student_case.attendance_rate",
+              "detail": "Supplied attendance rate: 68.0%.",
+              "value": 68.0
+            },
+            {
+              "source": "attendance_demo_thresholds",
+              "detail": "Demo assumptions: below 75% is high concern; 75% to below 85% is moderate concern; 85% or above has no attendance concern.",
+              "value": null
+            }
+          ],
+          "output_data": {
+            "attendance_rate": 68.0,
+            "threshold_type": "demo_assumption",
+            "high_threshold": 75,
+            "moderate_threshold": 85
+          }
+        },
+        {
+          "agent_name": "Engagement Agent",
+          "status": "COMPLETED",
+          "summary": "Recent activity is at or beyond the high-concern demo threshold.",
+          "score": 20,
+          "flag": "HIGH",
+          "evidence": [
+            {
+              "source": "student_case.days_since_last_activity",
+              "detail": "Days since last recorded activity: 18.",
+              "value": 18
+            },
+            {
+              "source": "student_case.engagement_status",
+              "detail": "Supplied engagement status: inactive.",
+              "value": "inactive"
+            },
+            {
+              "source": "engagement_demo_thresholds",
+              "detail": "Demo assumptions: 14 or more days is high concern; 7 to 13 days is moderate concern; below 7 days has no inactivity concern.",
+              "value": null
+            }
+          ],
+          "output_data": {
+            "days_since_last_activity": 18,
+            "engagement_status": "inactive",
+            "threshold_type": "demo_assumption",
+            "high_threshold_days": 14,
+            "moderate_threshold_days": 7,
+            "inconsistencies": []
+          }
+        },
+        {
+          "agent_name": "Support Load Agent",
+          "status": "COMPLETED",
+          "summary": "Missed submissions and unresolved tickets evaluated.",
+          "score": 50,
+          "flag": "HIGH",
+          "evidence": [
+            {
+              "source": "student_case.missed_submissions",
+              "detail": "Missed submissions: 3.",
+              "value": 3
+            },
+            {
+              "source": "student_case.unresolved_support_tickets",
+              "detail": "Unresolved support tickets: 2.",
+              "value": 2
+            },
+            {
+              "source": "support_load_demo_thresholds",
+              "detail": "Demo assumptions: 2 or more missed submissions = high (30 points); 1 = moderate (15 points). 2 or more unresolved tickets = high (20 points); 1 = moderate (10 points).",
+              "value": null
+            }
+          ],
+          "output_data": {
+            "missed_submissions_flag": "HIGH",
+            "unresolved_tickets_flag": "HIGH",
+            "missing_fields": [],
+            "threshold_type": "demo_assumption"
+          }
+        },
+        {
+          "agent_name": "Student Support Decision Agent",
+          "status": "COMPLETED",
+          "summary": "Recommendation: PRIORITY_OUTREACH; priority score: 100.",
+          "score": 100,
+          "flag": "HIGH",
+          "evidence": [
+            {
+              "source": "student_case",
+              "detail": "attendance_rate was supplied",
+              "value": "68.0"
+            },
+            {
+              "source": "student_case",
+              "detail": "missed_submissions was supplied",
+              "value": "3"
+            },
+            {
+              "source": "student_case",
+              "detail": "engagement_status was supplied",
+              "value": "EngagementStatus.INACTIVE"
+            },
+            {
+              "source": "student_case",
+              "detail": "unresolved_support_tickets was supplied",
+              "value": "2"
+            },
+            {
+              "source": "student_case.attendance_rate",
+              "detail": "Supplied attendance rate: 68.0%.",
+              "value": 68.0
+            },
+            {
+              "source": "attendance_demo_thresholds",
+              "detail": "Demo assumptions: below 75% is high concern; 75% to below 85% is moderate concern; 85% or above has no attendance concern.",
+              "value": null
+            },
+            {
+              "source": "student_case.days_since_last_activity",
+              "detail": "Days since last recorded activity: 18.",
+              "value": 18
+            },
+            {
+              "source": "student_case.engagement_status",
+              "detail": "Supplied engagement status: inactive.",
+              "value": "inactive"
+            },
+            {
+              "source": "engagement_demo_thresholds",
+              "detail": "Demo assumptions: 14 or more days is high concern; 7 to 13 days is moderate concern; below 7 days has no inactivity concern.",
+              "value": null
+            },
+            {
+              "source": "student_case.missed_submissions",
+              "detail": "Missed submissions: 3.",
+              "value": 3
+            },
+            {
+              "source": "student_case.unresolved_support_tickets",
+              "detail": "Unresolved support tickets: 2.",
+              "value": 2
+            },
+            {
+              "source": "support_load_demo_thresholds",
+              "detail": "Demo assumptions: 2 or more missed submissions = high (30 points); 1 = moderate (15 points). 2 or more unresolved tickets = high (20 points); 1 = moderate (10 points).",
+              "value": null
+            }
+          ],
+          "output_data": {
+            "action": "PRIORITY_OUTREACH",
+            "priority_band": "HIGH",
+            "reasons": [
+              "Attendance is below the configured 75% demo threshold.",
+              "The case has at least two missed submissions.",
+              "Both indicators together trigger the priority outreach rule."
+            ],
+            "triggered_rules": [
+              "RULE-03-LOW-ATTENDANCE-AND-MISSED-WORK"
+            ]
+          }
+        }
+      ],
+      "triggered_rules": [
+        "RULE-03-LOW-ATTENDANCE-AND-MISSED-WORK"
+      ],
+      "final_recommendation": {
+        "action": "PRIORITY_OUTREACH",
+        "priority_score": 100,
+        "priority_band": "HIGH",
+        "reasons": [
+          "Attendance is below the configured 75% demo threshold.",
+          "The case has at least two missed submissions.",
+          "Both indicators together trigger the priority outreach rule."
+        ],
+        "triggered_rules": [
+          "RULE-03-LOW-ATTENDANCE-AND-MISSED-WORK"
+        ],
+        "evidence": [
+          {
+            "source": "student_case",
+            "detail": "attendance_rate was supplied",
+            "value": "68.0"
+          },
+          {
+            "source": "student_case",
+            "detail": "missed_submissions was supplied",
+            "value": "3"
+          },
+          {
+            "source": "student_case",
+            "detail": "engagement_status was supplied",
+            "value": "EngagementStatus.INACTIVE"
+          },
+          {
+            "source": "student_case",
+            "detail": "unresolved_support_tickets was supplied",
+            "value": "2"
+          },
+          {
+            "source": "student_case.attendance_rate",
+            "detail": "Supplied attendance rate: 68.0%.",
+            "value": 68.0
+          },
+          {
+            "source": "attendance_demo_thresholds",
+            "detail": "Demo assumptions: below 75% is high concern; 75% to below 85% is moderate concern; 85% or above has no attendance concern.",
+            "value": null
+          },
+          {
+            "source": "student_case.days_since_last_activity",
+            "detail": "Days since last recorded activity: 18.",
+            "value": 18
+          },
+          {
+            "source": "student_case.engagement_status",
+            "detail": "Supplied engagement status: inactive.",
+            "value": "inactive"
+          },
+          {
+            "source": "engagement_demo_thresholds",
+            "detail": "Demo assumptions: 14 or more days is high concern; 7 to 13 days is moderate concern; below 7 days has no inactivity concern.",
+            "value": null
+          },
+          {
+            "source": "student_case.missed_submissions",
+            "detail": "Missed submissions: 3.",
+            "value": 3
+          },
+          {
+            "source": "student_case.unresolved_support_tickets",
+            "detail": "Unresolved support tickets: 2.",
+            "value": 2
+          },
+          {
+            "source": "support_load_demo_thresholds",
+            "detail": "Demo assumptions: 2 or more missed submissions = high (30 points); 1 = moderate (15 points). 2 or more unresolved tickets = high (20 points); 1 = moderate (10 points).",
+            "value": null
+          }
+        ],
+        "agent_output_refs": [
+          "Case Intake Agent",
+          "Attendance Agent",
+          "Engagement Agent",
+          "Support Load Agent"
+        ]
+      },
+      "errors": [],
+      "node_trace": [
+        "Case Intake Agent",
+        "Attendance Agent",
+        "Engagement Agent",
+        "Support Load Agent",
+        "Student Support Decision Agent",
+        "Route: HIGH_SUPPORT_NEED",
+        "Explanation Node",
+        "Audit Node"
+      ],
+      "llm_metadata": {
+        "llm_used": false,
+        "provider": "gemini",
+        "model": "gemini-3.5-flash-lite",
+        "status": "DISABLED",
+        "fallback_used": true,
+        "validation_status": "NOT_RUN",
+        "error_category": null
+      }
+    }
+  },
+  {
+    "case": "P0-INCOMPLETE",
+    "http_status": 200,
+    "expected_workflow_id": "c4156161-0cdb-4c57-abb6-5ba18bb3f177",
+    "expected_recommendation": "REQUEST_MORE_INFO",
+    "audit_response": {
+      "audit_reference": "AUDIT-c4156161-0cdb-4c57-abb6-5ba18bb3f177",
+      "workflow_id": "c4156161-0cdb-4c57-abb6-5ba18bb3f177",
+      "timestamp": "2026-11-16T11:50:48.709091+00:00",
+      "input_reference": "P0-INCOMPLETE",
+      "agent_sequence": [
+        "Case Intake Agent",
+        "Attendance Agent",
+        "Engagement Agent",
+        "Support Load Agent",
+        "Student Support Decision Agent"
+      ],
+      "agent_outputs": [
+        {
+          "agent_name": "Case Intake Agent",
+          "status": "NEEDS_INFORMATION",
+          "summary": "Case normalized. Some required support evidence is missing.",
+          "score": 0,
+          "flag": "INCOMPLETE",
+          "evidence": [
+            {
+              "source": "student_case",
+              "detail": "missed_submissions was supplied",
+              "value": "0"
+            },
+            {
+              "source": "student_case",
+              "detail": "engagement_status was supplied",
+              "value": "EngagementStatus.ACTIVE"
+            },
+            {
+              "source": "student_case",
+              "detail": "unresolved_support_tickets was supplied",
+              "value": "0"
+            }
+          ],
+          "output_data": {
+            "case_id": "P0-INCOMPLETE",
+            "missing_fields": [
+              "attendance_rate"
+            ],
+            "normalized_indicator_count": 0
+          }
+        },
+        {
+          "agent_name": "Attendance Agent",
+          "status": "NEEDS_INFORMATION",
+          "summary": "Attendance evidence is unavailable.",
+          "score": 0,
+          "flag": "UNAVAILABLE",
+          "evidence": [
+            {
+              "source": "student_case",
+              "detail": "Attendance rate was not supplied.",
+              "value": null
+            }
+          ],
+          "output_data": {
+            "attendance_rate": null,
+            "threshold_type": "demo_assumption"
+          }
+        },
+        {
+          "agent_name": "Engagement Agent",
+          "status": "COMPLETED",
+          "summary": "No inactivity concern was identified by the demo thresholds.",
+          "score": 0,
+          "flag": "NONE",
+          "evidence": [
+            {
+              "source": "student_case.days_since_last_activity",
+              "detail": "Days since last recorded activity: 2.",
+              "value": 2
+            },
+            {
+              "source": "student_case.engagement_status",
+              "detail": "Supplied engagement status: active.",
+              "value": "active"
+            },
+            {
+              "source": "engagement_demo_thresholds",
+              "detail": "Demo assumptions: 14 or more days is high concern; 7 to 13 days is moderate concern; below 7 days has no inactivity concern.",
+              "value": null
+            }
+          ],
+          "output_data": {
+            "days_since_last_activity": 2,
+            "engagement_status": "active",
+            "threshold_type": "demo_assumption",
+            "high_threshold_days": 14,
+            "moderate_threshold_days": 7,
+            "inconsistencies": []
+          }
+        },
+        {
+          "agent_name": "Support Load Agent",
+          "status": "COMPLETED",
+          "summary": "Missed submissions and unresolved tickets evaluated.",
+          "score": 0,
+          "flag": "NONE",
+          "evidence": [
+            {
+              "source": "student_case.missed_submissions",
+              "detail": "Missed submissions: 0.",
+              "value": 0
+            },
+            {
+              "source": "student_case.unresolved_support_tickets",
+              "detail": "Unresolved support tickets: 0.",
+              "value": 0
+            },
+            {
+              "source": "support_load_demo_thresholds",
+              "detail": "Demo assumptions: 2 or more missed submissions = high (30 points); 1 = moderate (15 points). 2 or more unresolved tickets = high (20 points); 1 = moderate (10 points).",
+              "value": null
+            }
+          ],
+          "output_data": {
+            "missed_submissions_flag": "NONE",
+            "unresolved_tickets_flag": "NONE",
+            "missing_fields": [],
+            "threshold_type": "demo_assumption"
+          }
+        },
+        {
+          "agent_name": "Student Support Decision Agent",
+          "status": "COMPLETED",
+          "summary": "Recommendation: REQUEST_MORE_INFO; priority score: 0.",
+          "score": 0,
+          "flag": "INFORMATION_REQUIRED",
+          "evidence": [
+            {
+              "source": "decision_agent",
+              "detail": "Incomplete evidence from: Attendance Agent.",
+              "value": null
+            }
+          ],
+          "output_data": {
+            "action": "REQUEST_MORE_INFO",
+            "priority_band": "INFORMATION_REQUIRED",
+            "reasons": [
+              "Essential support evidence is incomplete.",
+              "Additional information is required before prioritization."
+            ],
+            "triggered_rules": [
+              "RULE-01-INCOMPLETE-EVIDENCE"
+            ]
+          }
+        }
+      ],
+      "triggered_rules": [
+        "RULE-01-INCOMPLETE-EVIDENCE"
+      ],
+      "final_recommendation": {
+        "action": "REQUEST_MORE_INFO",
+        "priority_score": 0,
+        "priority_band": "INFORMATION_REQUIRED",
+        "reasons": [
+          "Essential support evidence is incomplete.",
+          "Additional information is required before prioritization."
+        ],
+        "triggered_rules": [
+          "RULE-01-INCOMPLETE-EVIDENCE"
+        ],
+        "evidence": [
+          {
+            "source": "decision_agent",
+            "detail": "Incomplete evidence from: Attendance Agent.",
+            "value": null
+          }
+        ],
+        "agent_output_refs": [
+          "Case Intake Agent",
+          "Attendance Agent",
+          "Engagement Agent",
+          "Support Load Agent"
+        ]
+      },
+      "errors": [],
+      "node_trace": [
+        "Case Intake Agent",
+        "Attendance Agent",
+        "Engagement Agent",
+        "Support Load Agent",
+        "Student Support Decision Agent",
+        "Route: INCOMPLETE",
+        "Explanation Node",
+        "Audit Node"
+      ],
+      "llm_metadata": {
+        "llm_used": false,
+        "provider": "gemini",
+        "model": "gemini-3.5-flash-lite",
+        "status": "DISABLED",
+        "fallback_used": true,
+        "validation_status": "NOT_RUN",
+        "error_category": null
+      }
+    }
+  }
+]

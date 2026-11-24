@@ -1,0 +1,228 @@
+{
+  "workflow_id": "c4156161-0cdb-4c57-abb6-5ba18bb3f177",
+  "student_case": {
+    "case_id": "P0-INCOMPLETE",
+    "attendance_rate": null,
+    "missed_submissions": 0,
+    "engagement_status": "active",
+    "days_since_last_activity": 2,
+    "unresolved_support_tickets": 0,
+    "recent_activity_indicators": []
+  },
+  "validated_case": {
+    "case_id": "P0-INCOMPLETE",
+    "attendance_rate": null,
+    "missed_submissions": 0,
+    "engagement_status": "active",
+    "days_since_last_activity": 2,
+    "unresolved_support_tickets": 0,
+    "recent_activity_indicators": [],
+    "missing_fields": [
+      "attendance_rate"
+    ]
+  },
+  "attendance_flag": "UNAVAILABLE",
+  "engagement_flag": "NONE",
+  "support_load_flag": "NONE",
+  "scores": {
+    "attendance": 0,
+    "engagement": 0,
+    "support_load": 0
+  },
+  "agent_outputs": [
+    {
+      "agent_name": "Case Intake Agent",
+      "status": "NEEDS_INFORMATION",
+      "summary": "Case normalized. Some required support evidence is missing.",
+      "score": 0,
+      "flag": "INCOMPLETE",
+      "evidence": [
+        {
+          "source": "student_case",
+          "detail": "missed_submissions was supplied",
+          "value": "0"
+        },
+        {
+          "source": "student_case",
+          "detail": "engagement_status was supplied",
+          "value": "EngagementStatus.ACTIVE"
+        },
+        {
+          "source": "student_case",
+          "detail": "unresolved_support_tickets was supplied",
+          "value": "0"
+        }
+      ],
+      "output_data": {
+        "case_id": "P0-INCOMPLETE",
+        "missing_fields": [
+          "attendance_rate"
+        ],
+        "normalized_indicator_count": 0
+      }
+    },
+    {
+      "agent_name": "Attendance Agent",
+      "status": "NEEDS_INFORMATION",
+      "summary": "Attendance evidence is unavailable.",
+      "score": 0,
+      "flag": "UNAVAILABLE",
+      "evidence": [
+        {
+          "source": "student_case",
+          "detail": "Attendance rate was not supplied.",
+          "value": null
+        }
+      ],
+      "output_data": {
+        "attendance_rate": null,
+        "threshold_type": "demo_assumption"
+      }
+    },
+    {
+      "agent_name": "Engagement Agent",
+      "status": "COMPLETED",
+      "summary": "No inactivity concern was identified by the demo thresholds.",
+      "score": 0,
+      "flag": "NONE",
+      "evidence": [
+        {
+          "source": "student_case.days_since_last_activity",
+          "detail": "Days since last recorded activity: 2.",
+          "value": 2
+        },
+        {
+          "source": "student_case.engagement_status",
+          "detail": "Supplied engagement status: active.",
+          "value": "active"
+        },
+        {
+          "source": "engagement_demo_thresholds",
+          "detail": "Demo assumptions: 14 or more days is high concern; 7 to 13 days is moderate concern; below 7 days has no inactivity concern.",
+          "value": null
+        }
+      ],
+      "output_data": {
+        "days_since_last_activity": 2,
+        "engagement_status": "active",
+        "threshold_type": "demo_assumption",
+        "high_threshold_days": 14,
+        "moderate_threshold_days": 7,
+        "inconsistencies": []
+      }
+    },
+    {
+      "agent_name": "Support Load Agent",
+      "status": "COMPLETED",
+      "summary": "Missed submissions and unresolved tickets evaluated.",
+      "score": 0,
+      "flag": "NONE",
+      "evidence": [
+        {
+          "source": "student_case.missed_submissions",
+          "detail": "Missed submissions: 0.",
+          "value": 0
+        },
+        {
+          "source": "student_case.unresolved_support_tickets",
+          "detail": "Unresolved support tickets: 0.",
+          "value": 0
+        },
+        {
+          "source": "support_load_demo_thresholds",
+          "detail": "Demo assumptions: 2 or more missed submissions = high (30 points); 1 = moderate (15 points). 2 or more unresolved tickets = high (20 points); 1 = moderate (10 points).",
+          "value": null
+        }
+      ],
+      "output_data": {
+        "missed_submissions_flag": "NONE",
+        "unresolved_tickets_flag": "NONE",
+        "missing_fields": [],
+        "threshold_type": "demo_assumption"
+      }
+    },
+    {
+      "agent_name": "Student Support Decision Agent",
+      "status": "COMPLETED",
+      "summary": "Recommendation: REQUEST_MORE_INFO; priority score: 0.",
+      "score": 0,
+      "flag": "INFORMATION_REQUIRED",
+      "evidence": [
+        {
+          "source": "decision_agent",
+          "detail": "Incomplete evidence from: Attendance Agent.",
+          "value": null
+        }
+      ],
+      "output_data": {
+        "action": "REQUEST_MORE_INFO",
+        "priority_band": "INFORMATION_REQUIRED",
+        "reasons": [
+          "Essential support evidence is incomplete.",
+          "Additional information is required before prioritization."
+        ],
+        "triggered_rules": [
+          "RULE-01-INCOMPLETE-EVIDENCE"
+        ]
+      }
+    }
+  ],
+  "final_recommendation": {
+    "action": "REQUEST_MORE_INFO",
+    "priority_score": 0,
+    "priority_band": "INFORMATION_REQUIRED",
+    "reasons": [
+      "Essential support evidence is incomplete.",
+      "Additional information is required before prioritization."
+    ],
+    "triggered_rules": [
+      "RULE-01-INCOMPLETE-EVIDENCE"
+    ],
+    "evidence": [
+      {
+        "source": "decision_agent",
+        "detail": "Incomplete evidence from: Attendance Agent.",
+        "value": null
+      }
+    ],
+    "agent_output_refs": [
+      "Case Intake Agent",
+      "Attendance Agent",
+      "Engagement Agent",
+      "Support Load Agent"
+    ]
+  },
+  "explanation": [
+    "Case Intake Agent: Case normalized. Some required support evidence is missing.",
+    "Attendance Agent: Attendance evidence is unavailable.",
+    "Engagement Agent: No inactivity concern was identified by the demo thresholds.",
+    "Support Load Agent: Missed submissions and unresolved tickets evaluated.",
+    "Student Support Decision Agent: Recommendation: REQUEST_MORE_INFO; priority score: 0.",
+    "Conditional route selected: INCOMPLETE",
+    "Decision rule triggered: RULE-01-INCOMPLETE-EVIDENCE",
+    "Essential support evidence is incomplete.",
+    "Additional information is required before prioritization."
+  ],
+  "llm_metadata": {
+    "llm_used": false,
+    "provider": "gemini",
+    "model": "gemini-3.5-flash-lite",
+    "status": "DISABLED",
+    "fallback_used": true,
+    "validation_status": "NOT_RUN",
+    "error_category": null
+  },
+  "audit_reference": "AUDIT-c4156161-0cdb-4c57-abb6-5ba18bb3f177",
+  "node_trace": [
+    "Case Intake Agent",
+    "Attendance Agent",
+    "Engagement Agent",
+    "Support Load Agent",
+    "Student Support Decision Agent",
+    "Route: INCOMPLETE",
+    "Explanation Node",
+    "Audit Node"
+  ],
+  "errors": [],
+  "created_at": "2026-11-16T11:50:48.708060Z"
+}

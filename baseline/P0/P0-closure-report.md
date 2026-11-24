@@ -1,8 +1,8 @@
 # AA004 P0 — Runtime Verification and Closure Report
 
-**Verification date:** 16 November 2026  
-**Environment:** macOS, Python 3.11.0, Node v24.19.0, npm 11.17.0  
-**Repomix:** 1.19.0  
+**Verification date:** 16 November 2026
+**Environment:** macOS, Python 3.11.0, Node v24.19.0, npm 11.17.0
+**Repomix:** 1.19.0
 **Baseline:** AA004 Phase 0 extracted source
 
 ## 1. Baseline integrity
@@ -84,9 +84,12 @@ Historical dependency and frontend logs have been retained.
 - npm audit reported 9 moderate vulnerabilities; none were automatically fixed.
 - All three screenshots were visually checked and confirmed against their scenario filenames.
 - The baseline audit store is process-memory based, as described in the architecture documentation.
+- End-to-end authorization and access-scope enforcement checks were not fully demonstrated in this P0 verification.
+- Stale-state, replay and concurrency invariants were not fully demonstrated end-to-end in this P0 verification.
+- These checks are not claimed as passed; they require explicit validation where applicable in the subsequent implementation and review.
 
 ## 9. Closure assessment
 
 Backend, frontend, API acceptance, audit consistency, deterministic fallback and source packaging checks have passed.
 
-P0 verification, screenshot review and closure documentation are complete. The P0 gate is closed and the baseline is ready for the next mentor-authorized phase.
+P0 technical verification, screenshot review and evidence preparation are complete. Formal P0 phase closure and authorization to proceed to P1 remain subject to mentor review and approval.
