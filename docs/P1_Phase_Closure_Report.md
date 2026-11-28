@@ -7,20 +7,23 @@ Review date: 2026-11-28
 - Technical validation: PASS
 - Formal P1 closure: PENDING authorized reviewer sign-off
 - Base commit: `4a76e56ffe3bac872941f41c4796f6ec7183dfb2`
+- Tested implementation commit: `691bbf06ad905ff581648c7f7ce7ea04590471a0` (`feat(P1): complete database foundation and support workspace`).
 - Current migration: `c89b9b4114c5` (single Alembic head)
 - Reviewed source: Repomix snapshot generated from the current uncommitted working tree
 
 ## Reviewed-source snapshot
 
 - Snapshot: `../CohortOps-P1-Reviewed-Source.xml`
-- Snapshot status: regenerated after this report update on 2026-11-28; includes the updated closure report and all three V-01 acceptance tests.
-- SHA-256: recorded in the adjacent `../CohortOps-P1-Reviewed-Source.xml.sha256` sidecar file.
+- Snapshot status: final parsable XML snapshot generated after this report update on 2026-11-28; includes the closure report and all three V-01 acceptance-test implementations.
 - Repomix version: `1.19.0`.
-- Repomix summary and XML file entries: see the regenerated snapshot and terminal output. Nested source backup files are excluded. Security scan: no suspicious files detected.
+- Packed source entries: `170` files; XML artifact size: approximately `1.1 MB`.
+- XML parsing and file-entry validation: PASS. The six local working backup files and nested `baseline/P0/P0_Fresh_Repomix.xml` are excluded. `.env.example` is included; no secret-bearing `.env` file is included.
+- Repomix security scan: no suspicious files detected.
+- SHA-256 is supplied separately in `CohortOps-P1-Reviewed-Source-checksum.txt` with the final source artifact.
 - A01 test identifier: `test_case_api_list_enforces_institution_and_team_scope`.
 - Test fixture identifier: `case_api_context`.
 - A01 integrated test result: 1 passed.
-- Full backend suite at validation: 196 passed in 1.44s.
+- Full backend suite at validation: 196 passed in 1.51s.
 - Snapshot is a review artifact; it does not represent a committed Git revision.
 
 ## Implemented work
@@ -67,7 +70,8 @@ Review date: 2026-11-28
 
 | Check | Result |
 |---|---|
-| Full backend suite | 196 passed in 1.44s |
+| Full backend suite | 196 passed in 1.51s |
+| Focused P0-related regression re-run | 53 passed in 0.12s |
 | Frontend lint | Passed |
 | Frontend production build | Passed |
 | Alembic current | `c89b9b4114c5` |
@@ -84,38 +88,50 @@ Frontend commands:
 `npm run lint`
 `npm run build`
 
-## Remaining requirements
+## P0 baseline regression preservation
 
-1. Integrated A01 two-institution/two-team API evidence captured for cases, learners, CSV export, learner profiles and operations summary. User-confirmed authenticated application walkthrough is PASS (see evidence below); authorized reviewer acceptance remains pending.
-2. Decide whether group mapping is mandatory or an accepted deviation.
-3. Managed secret-store integration is deferred unless an explicit, approved requirement makes it necessary. The current MVP must not introduce production credentials or unrequested external dependencies.
-4. Continue using seeded/sample data for the internship MVP. External production adapters and credentials remain out of scope unless the current GitHub post explicitly permits the integration and an authorized reviewer approves it.
-5. Decide whether identity merging is required beyond proposal/approval.
+The P1 implementation retains the deterministic student-support decision behavior covered by the verified P0 baseline.
 
-### MVP scope disposition for reviewer
+P0 baseline identity references:
 
-The Product Bible requires seeded/sample data for the internship MVP unless the
-current GitHub post explicitly allows an external integration. It also prohibits
-production credentials, hidden external dependencies and premature future-phase
-technology. The execution guide prohibits unrequested external integrations.
+- P0 source manifest SHA-256: `02e59142acc9d6ac4d3f087d88efbaa2a270c0899ebd566e7094da22f533d7bd`.
+- P0 fresh Repomix SHA-256: `8d7eea7e6c7dfdce23238b64dc8e84451850b2aa483a7b3c4a220f466e86844a`.
+- P0 formal closure approval was recorded as pending in the baseline identity document; this report does not claim retrospective formal P0 approval.
+- P0 recorded runtime: Python 3.11.0, Node v24.19.0, npm 11.17.0, Repomix 1.19.0.
 
-Accordingly:
+A focused P1 regression re-run covered the attendance, engagement, support-load, case-intake, student-support decision, workflow and LLM service tests.
 
-- IdP group mapping remains an explicit reviewer decision: required, or accepted
-  as a documented MVP limitation. It is not silently assumed to be approved.
-- Managed secret-store integration is deferred unless an approved requirement
-  establishes that it is necessary.
-- Production adapters and production credentials are not introduced by default;
-  seeded/sample data remains the MVP approach.
-- Identity merging remains a reviewer decision. The current implementation
-  records proposals and decisions and does not perform an identity merge.
+- Test files: `test_attendance_agent.py`, `test_engagement_agent.py`, `test_support_load_agent.py`, `test_case_intake_agent.py`, `test_student_support_decision_agent.py`, `test_workflow_service.py` and `test_llm_service.py`.
+- Result: **53 passed in 0.12s**.
+- Runtime: Python 3.11.18, pytest 9.2.0, in the existing backend container.
+- The focused run includes tests also counted in the full 196-test backend suite; it is a targeted regression re-run, not an additional 53 unique tests.
 
-These are proposed scope dispositions for reviewer consideration, not reviewer
-approvals or evidence that the outstanding decisions have been made.
+The focused tests verify deterministic normal-follow-up, priority-outreach and incomplete-evidence recommendations, tutor-review routing, scoring thresholds, workflow execution, audit evidence and deterministic fallback behavior for timeout and invalid LLM output.
 
-6. Reviewed-source Repomix snapshot and A01 fixture identifiers recorded above.
-7. User-confirmed walkthrough of the normal application entry point and database row-count persistence across a backend restart: PASS (see evidence below). Authorized reviewer verification and acceptance remain pending.
-8. Obtain authorized reviewer sign-off.
+P1 dependency/runtime versions verified for this validation:
+
+- Backend: FastAPI 0.162.1, Pydantic 2.14.3, LangGraph 1.2.20 and Alembic 1.16.1.
+- Frontend installed packages: React 19.3.1, React DOM 19.3.1, Keycloak JS 26.2.5, Vite 8.3.6 and TypeScript 6.0.3.
+
+## Remaining requirements and approved scope decisions
+
+1. **V-01.1 operational lifecycle — PASS.** Integrated CSV import, case creation and assignment, follow-up completion, resolution, filtered queue and operations-summary reconciliation passed. Existing live case, follow-up and audit records were verified unchanged across a backend application restart while PostgreSQL remained running. The integrated test fixture cleans up its own records; those specific test records were not retained across restart.
+
+2. **V-01.2 authorization and isolation — PASS.** Focused tests passed for two-institution/team-scoped visibility, learner drilldown, CSV export, operations summary, grant revocation, delegated privilege boundaries and queued-work authorization rechecks. The OIDC group/role claim escalation test also passed. Provider group claims do not become local authorization grants.
+
+3. **V-01.3 concurrent updates — PASS.** The competing-update test passed: exactly one revision-1 update succeeded, the other returned conflict, and only one revision-2 action event was recorded.
+
+### Approved scope decisions and limitations
+
+- **IdP group mapping — limited P1 deferral accepted.** Explicit scoped access grants remain the P1 authorization mechanism. Unmapped identity-provider groups must never grant permissions. Delegated authorization, revocation, institution/team isolation and privilege-escalation prevention remain P1 requirements. Record the limitation in the architecture/execution tracker and close this deferral no later than the P5 closure gate. Owner: project/architecture owner. Impact: administrators cannot manage local permissions through IdP group mappings; explicit scoped grants remain necessary.
+
+- **Managed secret-store integration — deferred to P2.** Secure secret references and protection against secret exposure remain required. Integrate a managed secret store before enabling live institutional connector use. Do not introduce production credentials or claim live institutional connector readiness in P1. Owner: connector/security implementation owner. Impact: P1 remains limited to the approved sample/demo and configured secret-reference approach.
+
+- **Identity merging — proposal-and-approval accepted for P1.** Ambiguous identities must not be silently merged or misassociated. Further identity reconciliation capability is deferred to P2. Owner: identity/reconciliation implementation owner. Impact: P1 records proposals and decisions but does not merge identity records.
+
+- **Production integrations.** Continue using seeded/sample data for the internship MVP. Production adapters and credentials remain out of scope unless explicitly authorized and approved.
+
+These are the maintainer's approved phase dispositions, not evidence of formal P1 closure. P1 acceptance and closure remain subject to the maintainer's review of the consolidated validation evidence and formal sign-off.
 
 ## Decision
 
