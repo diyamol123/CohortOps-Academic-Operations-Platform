@@ -1,0 +1,177 @@
+"""Transactional ingestion of revisioned, institution-scoped learning events."""
+
+from datetime import datetime, timezone
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.orm import Session
+
+from backend.app.models.learning_events import (
+    Connector,
+    LearningEvent,
+    LearningEventRevision,
+)
+from backend.app.models.learners import Enrollment
+
+
+class LearningEventRevisionConflict(Exception):
+    """Raised when an incoming event revision is not the next revision."""
+
+    def __init__(self, expected: int, received: int):
+        self.expected = expected
+        self.received = received
+        super().__init__(
+            f"Expected revision {expected}, received revision {received}."
+        )
+
+
+class LearningEventSourceConflict(Exception):
+    """Raised when an existing source event is linked to different records."""
+
+
+def ingest_learning_event(
+    session: Session,
+    *,
+    institution_id: UUID,
+    program_id: UUID,
+    connector_id: UUID,
+    enrollment_id: UUID,
+    external_event_id: str,
+    revision: int,
+    kind: str,
+    occurred_at: datetime,
+    provenance: dict,
+) -> LearningEventRevision:
+    """
+    Insert the next revision of a source event.
+
+    The caller must provide a fresh SQLAlchemy session with no active
+    transaction. This function owns and commits its transaction.
+    """
+
+    if revision < 1:
+        raise ValueError("Revision must be greater than zero.")
+
+    if not external_event_id or not external_event_id.strip():
+        raise ValueError("External event ID cannot be empty.")
+
+    if not kind or not kind.strip():
+        raise ValueError("Event kind cannot be empty.")
+
+    if occurred_at.tzinfo is None or occurred_at.utcoffset() is None:
+        raise ValueError("Occurred-at timestamp must include a timezone.")
+
+    if not isinstance(provenance, dict):
+        raise ValueError("Provenance must be a dictionary.")
+
+    received_at = datetime.now(timezone.utc)
+
+    with session.begin():
+        # Confirm that the connector belongs to this institution and
+        # is permitted to send events for this program.
+        connector = session.execute(
+            select(Connector).where(
+                Connector.id == connector_id,
+                Connector.institution_id == institution_id,
+            )
+        ).scalar_one_or_none()
+
+        if connector is None:
+            raise LearningEventSourceConflict(
+                "Connector does not belong to this institution."
+            )
+
+        if connector.status != "active":
+            raise LearningEventSourceConflict(
+                "Connector is not active."
+            )
+
+        if connector.program_id not in (None, program_id):
+            raise LearningEventSourceConflict(
+                "Connector is not authorized for this program."
+            )
+
+        # Confirm the enrollment is within the supplied institution
+        # and program scope.
+        enrollment = session.execute(
+            select(Enrollment).where(
+                Enrollment.id == enrollment_id,
+                Enrollment.institution_id == institution_id,
+                Enrollment.program_id == program_id,
+            )
+        ).scalar_one_or_none()
+
+        if enrollment is None:
+            raise LearningEventSourceConflict(
+                "Enrollment does not belong to this institution and program."
+            )
+
+        # Create the stable source-event identity if it does not exist.
+        # PostgreSQL handles simultaneous first-time inserts safely.
+        session.execute(
+            pg_insert(LearningEvent)
+            .values(
+                institution_id=institution_id,
+                program_id=program_id,
+                connector_id=connector_id,
+                enrollment_id=enrollment_id,
+                external_event_id=external_event_id,
+                latest_revision=None,
+            )
+            .on_conflict_do_nothing(
+                index_elements=[
+                    LearningEvent.institution_id,
+                    LearningEvent.connector_id,
+                    LearningEvent.external_event_id,
+                ]
+            )
+        )
+
+        # Lock the event identity so concurrent requests cannot both
+        # accept the same next revision.
+        event = session.execute(
+            select(LearningEvent)
+            .where(
+                LearningEvent.institution_id == institution_id,
+                LearningEvent.connector_id == connector_id,
+                LearningEvent.external_event_id == external_event_id,
+            )
+            .with_for_update()
+        ).scalar_one()
+
+        # A source event must remain associated with its original
+        # program and enrollment.
+        if (
+            event.program_id != program_id
+            or event.enrollment_id != enrollment_id
+        ):
+            raise LearningEventSourceConflict(
+                "Source event is already associated with another enrollment."
+            )
+
+        expected_revision = (event.latest_revision or 0) + 1
+
+        if revision != expected_revision:
+            raise LearningEventRevisionConflict(
+                expected=expected_revision,
+                received=revision,
+            )
+
+        revision_record = LearningEventRevision(
+            institution_id=institution_id,
+            learning_event_id=event.id,
+            revision=revision,
+            kind=kind,
+            occurred_at=occurred_at,
+            received_at=received_at,
+            provenance=provenance,
+        )
+
+        session.add(revision_record)
+        event.latest_revision = revision
+
+        # Force constraint checks before leaving the transaction.
+        session.flush()
+
+    return revision_record

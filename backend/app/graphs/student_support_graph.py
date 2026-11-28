@@ -11,6 +11,7 @@ from backend.app.agents.support_load_agent import evaluate_support_load
 from backend.app.agents.student_support_decision_agent import make_decision
 from backend.app.models.schemas import (
     AgentOutput,
+    LLMTraceMetadata,
     RecommendationAction,
     WorkflowContext,
 )
@@ -28,11 +29,17 @@ AGENT_SEQUENCE = [
 
 
 class StudentSupportGraphState(TypedDict):
+
     """State passed between nodes during one workflow execution."""
 
     context: WorkflowContext
     node_trace: list[str]
-
+    model_capability_enabled: bool
+    institution_id: str | None
+    program_id: str | None
+    model_configuration_id: str | None
+    model_configuration_revision: int | None
+    model_configuration_hash: str | None
 
 def _with_trace(
     state: StudentSupportGraphState,
@@ -288,10 +295,41 @@ def explanation_node(state: StudentSupportGraphState) -> dict:
         ],
     ]
 
-    explanation, metadata = generate_explanation(
-        facts=facts,
-        fallback_explanation=fallback_explanation,
+    configuration_args = {
+        "configuration_id": state.get("model_configuration_id"),
+        "revision_number": state.get("model_configuration_revision"),
+        "content_hash": state.get("model_configuration_hash"),
+        "institution_id": state.get("institution_id"),
+        "program_id": state.get("program_id"),
+    }
+
+    authorized_before = (
+        state.get("model_capability_enabled", False) is True
+        and all(value is not None for value in configuration_args.values())
+        and is_model_configuration_active(**configuration_args)
     )
+
+    if authorized_before:
+        explanation, metadata = generate_explanation(
+            facts=facts,
+            fallback_explanation=fallback_explanation,
+        )
+
+        # Re-check after the provider returns. Discard model output if the
+        # capability or its exact published scope was withdrawn meanwhile.
+        authorized_after = is_model_configuration_active(**configuration_args)
+        if not authorized_after:
+            explanation = fallback_explanation
+            metadata = LLMTraceMetadata(
+                status="DISABLED",
+                fallback_used=True,
+            )
+    else:
+        explanation = fallback_explanation
+        metadata = LLMTraceMetadata(
+            status="DISABLED",
+            fallback_used=True,
+        )
 
     updated = context.model_copy(
         update={
@@ -325,6 +363,11 @@ def audit_node(state: StudentSupportGraphState) -> dict:
         errors=context.errors,
         node_trace=context.node_trace,
         llm_metadata=context.llm_metadata.model_dump(mode="json"),
+        institution_id=state.get("institution_id"),
+        program_id=state.get("program_id"),
+        model_configuration_id=state.get("model_configuration_id"),
+        model_configuration_revision=state.get("model_configuration_revision"),
+        model_configuration_hash=state.get("model_configuration_hash"),
     )
 
     completed = context.model_copy(

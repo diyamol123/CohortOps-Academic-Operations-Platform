@@ -1,0 +1,1003 @@
+"""Integration tests for institution-scoped C02 operational controls."""
+
+from uuid import uuid4
+from datetime import datetime, timezone
+
+import pytest
+from sqlalchemy import delete, select
+
+from backend.app.db.session import get_session_factory
+from backend.app.models.access import AccessGrant, AccessGrantEvent, UserIdentity
+from backend.app.models.academic import Institution, Program, Cohort
+from backend.app.models.c02_controls import (
+    ConnectorRefreshRun,
+    IdentityReconciliationProposal,
+    WorkloadQuotaPolicy,
+    WorkloadQuotaUsage,
+)
+from backend.app.models.learners import Learner, Enrollment
+from backend.app.models.learning_events import (
+    Connector,
+    LearningEvent,
+    LearningEventRevision,
+)
+from backend.app.models.configuration import Configuration
+from backend.app.services.scope_service import resolve_effective_access
+from backend.app.services.access_service import (
+    AccessDenied,
+    create_access_grant,
+    revoke_access_grant,
+)
+from backend.app.services.configuration_service import (
+    create_configuration,
+    test_configuration as run_configuration_test,
+    publish_configuration,
+)
+from backend.app.services.c02_control_service import (
+    create_quota_policy,
+    consume_workload_quota,
+    queue_connector_refresh,
+    claim_connector_refresh,
+    create_identity_reconciliation_proposal,
+    decide_identity_reconciliation,
+)
+
+
+@pytest.fixture
+def c02_context():
+    factory = get_session_factory()
+
+    institution_id = uuid4()
+    other_institution_id = uuid4()
+    program_id = uuid4()
+    other_program_id = uuid4()
+
+    identities = {
+        name: uuid4()
+        for name in (
+            "config_admin",
+            "scoped_admin",
+            "operator",
+            "access_admin",
+            "source",
+            "candidate",
+        )
+    }
+
+    with factory.begin() as session:
+        session.add_all([
+            Institution(
+                id=institution_id,
+                name="C02 Test Institution",
+                code=f"C02-{uuid4().hex[:10]}",
+            ),
+            Institution(
+                id=other_institution_id,
+                name="C02 Other Institution",
+                code=f"C02O-{uuid4().hex[:9]}",
+            ),
+        ])
+        session.flush()
+
+        session.add_all([
+            Program(
+                id=program_id,
+                institution_id=institution_id,
+                name="C02 Program One",
+                code=f"C2A-{uuid4().hex[:8]}",
+            ),
+            Program(
+                id=other_program_id,
+                institution_id=institution_id,
+                name="C02 Program Two",
+                code=f"C2B-{uuid4().hex[:8]}",
+            ),
+        ])
+
+        for name, identity_id in identities.items():
+            session.add(
+                UserIdentity(
+                    id=identity_id,
+                    issuer="https://c02-test.example",
+                    subject=f"{name}-{identity_id}",
+                    status="active",
+                )
+            )
+        session.flush()
+
+        grants = [
+            AccessGrant(
+                institution_id=institution_id,
+                user_id=identities["config_admin"],
+                role="configuration_administrator",
+                status="active",
+                revision=1,
+            ),
+            AccessGrant(
+                institution_id=institution_id,
+                user_id=identities["scoped_admin"],
+                program_id=program_id,
+                role="configuration_administrator",
+                status="active",
+                revision=1,
+            ),
+            AccessGrant(
+                institution_id=institution_id,
+                user_id=identities["operator"],
+                program_id=program_id,
+                role="technical_operator",
+                status="active",
+                revision=1,
+            ),
+            AccessGrant(
+                institution_id=institution_id,
+                user_id=identities["access_admin"],
+                role="access_administrator",
+                status="active",
+                revision=1,
+            ),
+            AccessGrant(
+                institution_id=institution_id,
+                user_id=identities["source"],
+                role="counselor",
+                status="active",
+                revision=1,
+            ),
+            AccessGrant(
+                institution_id=institution_id,
+                user_id=identities["candidate"],
+                role="counselor",
+                status="active",
+                revision=1,
+            ),
+        ]
+        session.add_all(grants)
+        session.flush()
+
+        session.add_all([
+            Connector(
+                id=uuid4(),
+                institution_id=institution_id,
+                program_id=program_id,
+                connector_key=f"c02-connector-one-{uuid4().hex[:6]}",
+                name="C02 Program One Connector",
+                status="active",
+                revision=1,
+            ),
+            Connector(
+                id=uuid4(),
+                institution_id=institution_id,
+                program_id=other_program_id,
+                connector_key=f"c02-connector-two-{uuid4().hex[:6]}",
+                name="C02 Program Two Connector",
+                status="active",
+                revision=1,
+            ),
+        ])
+
+    context = {
+        "factory": factory,
+        "institution": institution_id,
+        "other_institution": other_institution_id,
+        "program": program_id,
+        "other_program": other_program_id,
+        "identities": identities,
+    }
+
+    yield context
+
+    with factory.begin() as session:
+        session.execute(
+            delete(IdentityReconciliationProposal).where(
+                IdentityReconciliationProposal.institution_id == institution_id
+            )
+        )
+        session.execute(
+            delete(ConnectorRefreshRun).where(
+                ConnectorRefreshRun.institution_id == institution_id
+            )
+        )
+        session.execute(
+            delete(WorkloadQuotaUsage).where(
+                WorkloadQuotaUsage.institution_id.in_(
+                    [institution_id, other_institution_id]
+                )
+            )
+        )
+        session.execute(
+            delete(WorkloadQuotaPolicy).where(
+                WorkloadQuotaPolicy.institution_id.in_(
+                    [institution_id, other_institution_id]
+                )
+            )
+        )
+        session.execute(
+            delete(AccessGrantEvent).where(
+                AccessGrantEvent.institution_id == institution_id
+            )
+        )
+        session.execute(
+            delete(AccessGrant).where(
+                AccessGrant.institution_id == institution_id
+            )
+        )
+        session.execute(
+            delete(Connector).where(
+                Connector.institution_id == institution_id
+            )
+        )
+        session.execute(
+            delete(UserIdentity).where(
+                UserIdentity.id.in_(list(identities.values()))
+            )
+        )
+        session.execute(
+            delete(Program).where(
+                Program.institution_id == institution_id
+            )
+        )
+        session.execute(
+            delete(Institution).where(
+                Institution.id.in_([institution_id, other_institution_id])
+            )
+        )
+
+
+def _access(session, context, identity_name):
+    return resolve_effective_access(
+        session,
+        user_id=context["identities"][identity_name],
+        institution_id=context["institution"],
+    )
+
+
+def _create_quota(context, max_units=2):
+    with context["factory"].begin() as session:
+        return create_quota_policy(
+            session,
+            access=_access(session, context, "config_admin"),
+            institution_id=context["institution"],
+            workload_key="student_support_explanation",
+            max_units=max_units,
+            window_seconds=3600,
+        ).id
+
+
+def test_quota_policy_can_be_created_and_revised(c02_context):
+    context = c02_context
+
+    with context["factory"].begin() as session:
+        access = _access(session, context, "config_admin")
+        first = create_quota_policy(
+            session,
+            access=access,
+            institution_id=context["institution"],
+            workload_key="Student_Support_Explanation",
+            max_units=3,
+            window_seconds=3600,
+        )
+        assert first.workload_key == "student_support_explanation"
+        assert first.revision == 1
+
+        updated = create_quota_policy(
+            session,
+            access=access,
+            institution_id=context["institution"],
+            workload_key="student_support_explanation",
+            max_units=5,
+            window_seconds=1800,
+        )
+        assert updated.id == first.id
+        assert updated.max_units == 5
+        assert updated.window_seconds == 1800
+        assert updated.revision == 2
+
+
+def test_program_scoped_admin_cannot_create_institution_quota(c02_context):
+    context = c02_context
+
+    with context["factory"]() as session:
+        with pytest.raises(PermissionError):
+            create_quota_policy(
+                session,
+                access=_access(session, context, "scoped_admin"),
+                institution_id=context["institution"],
+                workload_key="student_support_explanation",
+                max_units=2,
+                window_seconds=3600,
+            )
+
+
+def test_quota_blocks_usage_after_limit(c02_context):
+    context = c02_context
+    _create_quota(context, max_units=2)
+
+    with context["factory"].begin() as session:
+        first = consume_workload_quota(
+            session,
+            institution_id=context["institution"],
+            workload_key="student_support_explanation",
+        )
+        assert first.used_units == 1
+
+        second = consume_workload_quota(
+            session,
+            institution_id=context["institution"],
+            workload_key="student_support_explanation",
+        )
+        assert second.used_units == 2
+
+        with pytest.raises(ValueError, match="quota exceeded"):
+            consume_workload_quota(
+                session,
+                institution_id=context["institution"],
+                workload_key="student_support_explanation",
+            )
+
+
+def test_quota_is_isolated_by_institution(c02_context):
+    context = c02_context
+    _create_quota(context, max_units=2)
+
+    with context["factory"].begin() as session:
+        session.add(
+            WorkloadQuotaPolicy(
+                institution_id=context["other_institution"],
+                workload_key="student_support_explanation",
+                max_units=1,
+                window_seconds=3600,
+                enabled=True,
+                revision=1,
+            )
+        )
+
+    with context["factory"].begin() as session:
+        consume_workload_quota(
+            session,
+            institution_id=context["institution"],
+            workload_key="student_support_explanation",
+        )
+
+    with context["factory"].begin() as session:
+        usage = consume_workload_quota(
+            session,
+            institution_id=context["other_institution"],
+            workload_key="student_support_explanation",
+        )
+        assert usage.used_units == 1
+
+    with context["factory"]() as session:
+        first_usage = session.execute(
+            select(WorkloadQuotaUsage).where(
+                WorkloadQuotaUsage.institution_id == context["institution"]
+            )
+        ).scalar_one()
+        assert first_usage.used_units == 1
+
+
+def test_missing_or_disabled_quota_fails_closed(c02_context):
+    context = c02_context
+
+    with context["factory"]() as session:
+        with pytest.raises(PermissionError, match="not enabled"):
+            consume_workload_quota(
+                session,
+                institution_id=context["institution"],
+                workload_key="student_support_explanation",
+            )
+
+    _create_quota(context)
+
+    with context["factory"].begin() as session:
+        policy = session.execute(
+            select(WorkloadQuotaPolicy).where(
+                WorkloadQuotaPolicy.institution_id == context["institution"]
+            )
+        ).scalar_one()
+        policy.enabled = False
+
+    with context["factory"]() as session:
+        with pytest.raises(PermissionError, match="not enabled"):
+            consume_workload_quota(
+                session,
+                institution_id=context["institution"],
+                workload_key="student_support_explanation",
+            )
+
+
+def test_connector_refresh_respects_program_scope(c02_context):
+    context = c02_context
+
+    with context["factory"]() as session:
+        connectors = session.execute(
+            select(Connector).where(
+                Connector.institution_id == context["institution"]
+            )
+        ).scalars().all()
+        connector_one = next(
+            item for item in connectors
+            if item.program_id == context["program"]
+        )
+        connector_two = next(
+            item for item in connectors
+            if item.program_id == context["other_program"]
+        )
+
+        access = _access(session, context, "operator")
+
+        run = queue_connector_refresh(
+            session,
+            access=access,
+            actor_id=context["identities"]["operator"],
+            institution_id=context["institution"],
+            connector_id=connector_one.id,
+        )
+        assert run.status == "queued"
+
+        with pytest.raises(PermissionError):
+            queue_connector_refresh(
+                session,
+                access=access,
+                actor_id=context["identities"]["operator"],
+                institution_id=context["institution"],
+                connector_id=connector_two.id,
+            )
+
+        session.rollback()
+
+
+def test_identity_proposal_rejects_sensitive_evidence(c02_context):
+    context = c02_context
+
+    with context["factory"]() as session:
+        with pytest.raises(ValueError, match="unsupported field"):
+            create_identity_reconciliation_proposal(
+                session,
+                access=_access(session, context, "access_admin"),
+                actor_id=context["identities"]["access_admin"],
+                institution_id=context["institution"],
+                source_identity_id=context["identities"]["source"],
+                candidate_identity_id=context["identities"]["candidate"],
+                reason_code="possible_duplicate",
+                evidence={"access_token": "must-not-be-stored"},
+            )
+
+
+def test_identity_approval_records_decision_without_changing_access(c02_context):
+    context = c02_context
+
+    with context["factory"].begin() as session:
+        proposal = create_identity_reconciliation_proposal(
+            session,
+            access=_access(session, context, "access_admin"),
+            actor_id=context["identities"]["access_admin"],
+            institution_id=context["institution"],
+            source_identity_id=context["identities"]["source"],
+            candidate_identity_id=context["identities"]["candidate"],
+            reason_code="possible_duplicate",
+            evidence={
+                "source_system": "student_registry",
+                "match_method": "review_queue",
+                "confidence_band": "medium",
+            },
+        )
+        proposal_id = proposal.id
+
+    with context["factory"].begin() as session:
+        grants_before = session.execute(
+            select(AccessGrant).where(
+                AccessGrant.institution_id == context["institution"]
+            )
+        ).scalars().all()
+        grant_snapshot = {
+            (grant.id, grant.user_id, grant.role, grant.status, grant.revision)
+            for grant in grants_before
+        }
+
+        proposal = decide_identity_reconciliation(
+            session,
+            access=_access(session, context, "access_admin"),
+            actor_id=context["identities"]["access_admin"],
+            institution_id=context["institution"],
+            proposal_id=proposal_id,
+            decision="approved",
+            decision_reason="Reviewed and recorded for follow-up.",
+        )
+
+        assert proposal.status == "approved"
+        assert proposal.decided_by == context["identities"]["access_admin"]
+        assert proposal.decided_at is not None
+
+        grants_after = session.execute(
+            select(AccessGrant).where(
+                AccessGrant.institution_id == context["institution"]
+            )
+        ).scalars().all()
+        assert {
+            (grant.id, grant.user_id, grant.role, grant.status, grant.revision)
+            for grant in grants_after
+        } == grant_snapshot
+
+        identities = session.execute(
+            select(UserIdentity).where(
+                UserIdentity.id.in_([
+                    context["identities"]["source"],
+                    context["identities"]["candidate"],
+                ])
+            )
+        ).scalars().all()
+        assert all(identity.status == "active" for identity in identities)
+
+
+def test_identity_proposal_cannot_use_same_identity_twice(c02_context):
+    context = c02_context
+
+    with context["factory"]() as session:
+        with pytest.raises(ValueError, match="must be different"):
+            create_identity_reconciliation_proposal(
+                session,
+                access=_access(session, context, "access_admin"),
+                actor_id=context["identities"]["access_admin"],
+                institution_id=context["institution"],
+                source_identity_id=context["identities"]["source"],
+                candidate_identity_id=context["identities"]["source"],
+                reason_code="possible_duplicate",
+                evidence={},
+            )
+
+
+def test_connector_refresh_rejects_revoked_grant_with_stale_access(c02_context):
+    context = c02_context
+
+    with context["factory"].begin() as session:
+        connectors = session.execute(
+            select(Connector).where(
+                Connector.institution_id == context["institution"],
+                Connector.program_id == context["program"],
+                Connector.status == "active",
+            )
+        ).scalars().all()
+        assert connectors
+
+        connector = connectors[0]
+        stale_access = _access(session, context, "operator")
+
+        operator_grants = session.execute(
+            select(AccessGrant).where(
+                AccessGrant.institution_id == context["institution"],
+                AccessGrant.user_id == context["identities"]["operator"],
+                AccessGrant.role == "technical_operator",
+                AccessGrant.status == "active",
+            )
+        ).scalars().all()
+        assert operator_grants
+
+        from datetime import datetime, timezone
+
+        for grant in operator_grants:
+            grant.status = "revoked"
+            grant.revoked_at = datetime.now(timezone.utc)
+            grant.revision += 1
+
+        session.flush()
+
+        with pytest.raises(PermissionError):
+            queue_connector_refresh(
+                session,
+                access=stale_access,
+                actor_id=context["identities"]["operator"],
+                institution_id=context["institution"],
+                connector_id=connector.id,
+            )
+
+        queued = session.execute(
+            select(ConnectorRefreshRun).where(
+                ConnectorRefreshRun.institution_id == context["institution"],
+                ConnectorRefreshRun.connector_id == connector.id,
+            )
+        ).scalars().all()
+        assert queued == []
+
+
+
+def test_queued_connector_refresh_is_cancelled_after_grant_revocation(
+    c02_context,
+):
+    context = c02_context
+    operator_id = context["identities"]["operator"]
+    access_admin_id = context["identities"]["access_admin"]
+
+    with context["factory"].begin() as session:
+        connector = session.execute(
+            select(Connector).where(
+                Connector.institution_id == context["institution"],
+                Connector.program_id == context["program"],
+                Connector.status == "active",
+            )
+        ).scalars().first()
+        assert connector is not None
+
+        run = queue_connector_refresh(
+            session,
+            access=_access(session, context, "operator"),
+            actor_id=operator_id,
+            institution_id=context["institution"],
+            connector_id=connector.id,
+        )
+        run_id = run.id
+
+    # Read the grant in a separate session, then revoke it through the
+    # production access-control service as the institution access admin.
+    with context["factory"]() as session:
+        grant = session.execute(
+            select(AccessGrant).where(
+                AccessGrant.institution_id == context["institution"],
+                AccessGrant.user_id == operator_id,
+                AccessGrant.role == "technical_operator",
+                AccessGrant.status == "active",
+            )
+        ).scalars().one()
+        grant_id = grant.id
+        expected_revision = grant.revision
+
+    revocation_correlation_id = uuid4()
+    revocation_reason = "Operator access withdrawn during queued refresh"
+
+    with context["factory"]() as session:
+        revoke_access_grant(
+            session,
+            actor_id=access_admin_id,
+            institution_id=context["institution"],
+            grant_id=grant_id,
+            expected_revision=expected_revision,
+            reason=revocation_reason,
+            correlation_id=revocation_correlation_id,
+        )
+
+    with context["factory"]() as session:
+        revoked_grant = session.get(AccessGrant, grant_id)
+        assert revoked_grant.status == "revoked"
+        assert revoked_grant.revision == expected_revision + 1
+
+        audit_event = session.execute(
+            select(AccessGrantEvent).where(
+                AccessGrantEvent.grant_id == grant_id,
+                AccessGrantEvent.action == "revoked",
+            )
+        ).scalar_one()
+        assert audit_event.actor_id == access_admin_id
+        assert audit_event.old_role == "technical_operator"
+        assert audit_event.new_role is None
+        assert audit_event.reason == revocation_reason
+        assert audit_event.correlation_id == revocation_correlation_id
+
+    # A revoked operator must not be able to delegate a new grant.
+    with context["factory"]() as session:
+        with pytest.raises(AccessDenied):
+            create_access_grant(
+                session,
+                actor_id=operator_id,
+                institution_id=context["institution"],
+                user_id=context["identities"]["candidate"],
+                role="counselor",
+                program_id=context["program"],
+                reason="Attempted delegation after revocation",
+                correlation_id=uuid4(),
+            )
+
+    # The queued worker must re-check authorization and cancel the run.
+    with context["factory"].begin() as session:
+        run = claim_connector_refresh(session, run_id=run_id)
+        assert run.status == "cancelled"
+        assert run.failure_code == "authorization_revoked"
+        assert run.started_at is None
+        assert run.completed_at is not None
+
+
+def test_queued_connector_refresh_can_be_claimed_with_current_access(c02_context):
+    context = c02_context
+    actor_id = context["identities"]["operator"]
+
+    with context["factory"].begin() as session:
+        connector = session.execute(
+            select(Connector).where(
+                Connector.institution_id == context["institution"],
+                Connector.program_id == context["program"],
+                Connector.status == "active",
+            )
+        ).scalars().first()
+        run = queue_connector_refresh(
+            session,
+            access=_access(session, context, "operator"),
+            actor_id=actor_id,
+            institution_id=context["institution"],
+            connector_id=connector.id,
+        )
+        run_id = run.id
+
+    with context["factory"].begin() as session:
+        run = claim_connector_refresh(session, run_id=run_id)
+        assert run.status == "running"
+        assert run.started_at is not None
+        assert run.failure_code is None
+
+    with context["factory"].begin() as session:
+        run = claim_connector_refresh(session, run_id=run_id)
+        assert run.status == "running"
+
+
+def test_connector_worker_fails_closed_without_published_configuration(c02_context):
+    from backend.app.workers.connector_refresh_worker import run_connector_refresh
+
+    context = c02_context
+    actor_id = context["identities"]["operator"]
+
+    with context["factory"].begin() as session:
+        connector = session.execute(
+            select(Connector).where(
+                Connector.institution_id == context["institution"],
+                Connector.program_id == context["program"],
+                Connector.status == "active",
+            )
+        ).scalars().first()
+
+        run = queue_connector_refresh(
+            session,
+            access=_access(session, context, "operator"),
+            actor_id=actor_id,
+            institution_id=context["institution"],
+            connector_id=connector.id,
+        )
+        run_id = run.id
+
+    result = run_connector_refresh(run_id)
+
+    assert result["status"] == "failed"
+    assert result["failure_code"] == "published_configuration_unavailable"
+
+    with context["factory"]() as session:
+        saved_run = session.get(ConnectorRefreshRun, run_id)
+        assert saved_run.status == "failed"
+        assert saved_run.completed_at is not None
+        assert saved_run.records_seen == 0
+
+
+def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
+    from backend.app.models.configuration import (
+        ConfigurationEvent,
+        ConfigurationRevision,
+    )
+    from backend.app.services.configuration_service import (
+        create_configuration,
+        test_configuration,
+        publish_configuration,
+    )
+    from backend.app.services.c02_control_service import create_quota_policy
+    from backend.app.workers.connector_refresh_worker import run_connector_refresh
+
+    context = c02_context
+    factory = context["factory"]
+    institution_id = context["institution"]
+    program_id = context["program"]
+    admin_id = context["identities"]["config_admin"]
+    operator_id = context["identities"]["operator"]
+
+    learner_id = uuid4()
+    cohort_id = uuid4()
+    enrollment_id = uuid4()
+    configuration_id = None
+    run_id = None
+
+    try:
+        with factory.begin() as session:
+            connector = session.execute(
+                select(Connector).where(
+                    Connector.institution_id == institution_id,
+                    Connector.program_id == program_id,
+                    Connector.status == "active",
+                )
+            ).scalars().first()
+            connector_id = connector.id
+            connector_key = connector.connector_key
+
+            session.add(
+                Learner(
+                    id=learner_id,
+                    institution_id=institution_id,
+                    status="active",
+                )
+            )
+            session.add(
+                Cohort(
+                    id=cohort_id,
+                    institution_id=institution_id,
+                    program_id=program_id,
+                    name="Worker Integration Cohort",
+                    academic_year="2026",
+                    code=f"WKR-{uuid4().hex[:8]}",
+                    lifecycle="active",
+                    timezone="UTC",
+                    status="active",
+                )
+            )
+            session.flush()
+            session.add(
+                Enrollment(
+                    id=enrollment_id,
+                    institution_id=institution_id,
+                    learner_id=learner_id,
+                    program_id=program_id,
+                    cohort_id=cohort_id,
+                    status="active",
+                    start_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                    revision=1,
+                )
+            )
+
+        def fake_test_adapter(**kwargs):
+            return [], "test-watermark"
+
+        monkeypatch.setattr(
+            "backend.app.services.configuration_service.execute_registered_adapter",
+            fake_test_adapter,
+        )
+
+        with factory.begin() as session:
+            config, revision = create_configuration(
+                session,
+                access=_access(session, context, "config_admin"),
+                actor_id=admin_id,
+                institution_id=institution_id,
+                program_id=program_id,
+                kind="connector",
+                content={
+                    "adapter": "json_feed",
+                    "connector_key": connector_key,
+                },
+            )
+            configuration_id = config.id
+            revision_number = revision.revision
+
+        with factory.begin() as session:
+            tested = test_configuration(
+                session,
+                access=_access(session, context, "config_admin"),
+                actor_id=admin_id,
+                configuration_id=configuration_id,
+                expected_revision=revision_number,
+            )
+            assert tested.test_result["passed"] is True
+
+        with factory.begin() as session:
+            publish_configuration(
+                session,
+                access=_access(session, context, "config_admin"),
+                actor_id=admin_id,
+                configuration_id=configuration_id,
+                expected_revision=revision_number,
+            )
+
+        with factory.begin() as session:
+            create_quota_policy(
+                session,
+                access=_access(session, context, "config_admin"),
+                institution_id=institution_id,
+                workload_key="connector_refresh",
+                max_units=2,
+                window_seconds=3600,
+            )
+
+        with factory.begin() as session:
+            queued = queue_connector_refresh(
+                session,
+                access=_access(session, context, "operator"),
+                actor_id=operator_id,
+                institution_id=institution_id,
+                connector_id=connector_id,
+            )
+            run_id = queued.id
+
+        def fake_worker_adapter(**kwargs):
+            return [
+                {
+                    "enrollment_id": str(enrollment_id),
+                    "occurred_at": "2026-01-02T12:00:00+00:00",
+                    "external_event_id": "worker-success-event",
+                    "revision": 1,
+                    "kind": "attendance",
+                    "provenance": {"source": "integration-test"},
+                }
+            ], "worker-watermark"
+
+        monkeypatch.setattr(
+            "backend.app.workers.connector_refresh_worker.execute_registered_adapter",
+            fake_worker_adapter,
+        )
+
+        result = run_connector_refresh(run_id)
+
+        assert result["status"] == "succeeded"
+        assert result["records_seen"] == 1
+        assert result["records_created"] == 1
+        assert result["records_updated"] == 0
+
+        with factory() as session:
+            saved_run = session.get(ConnectorRefreshRun, run_id)
+            assert saved_run.status == "succeeded"
+            assert saved_run.source_watermark == "worker-watermark"
+            assert saved_run.records_seen == 1
+            assert saved_run.records_created == 1
+            assert saved_run.completed_at is not None
+
+            event = session.execute(
+                select(LearningEvent).where(
+                    LearningEvent.enrollment_id == enrollment_id,
+                    LearningEvent.external_event_id == "worker-success-event",
+                )
+            ).scalar_one()
+            event_revision = session.execute(
+                select(LearningEventRevision).where(
+                    LearningEventRevision.learning_event_id == event.id,
+                    LearningEventRevision.revision == 1,
+                )
+            ).scalar_one()
+
+            assert event_revision.kind == "attendance"
+            assert event_revision.provenance["connector_key"] == connector_key
+            assert event_revision.provenance["configuration_revision"] == 1
+
+    finally:
+        with factory.begin() as session:
+            if run_id is not None:
+                session.execute(
+                    delete(ConnectorRefreshRun).where(
+                        ConnectorRefreshRun.id == run_id
+                    )
+                )
+            session.execute(
+                delete(LearningEventRevision).where(
+                    LearningEventRevision.learning_event_id.in_(
+                        select(LearningEvent.id).where(
+                            LearningEvent.enrollment_id == enrollment_id
+                        )
+                    )
+                )
+            )
+            session.execute(
+                delete(LearningEvent).where(
+                    LearningEvent.enrollment_id == enrollment_id
+                )
+            )
+            session.execute(
+                delete(Enrollment).where(Enrollment.id == enrollment_id)
+            )
+            session.execute(delete(Learner).where(Learner.id == learner_id))
+            session.execute(delete(Cohort).where(Cohort.id == cohort_id))
+
+            if configuration_id is not None:
+                session.execute(
+                    delete(ConfigurationEvent).where(
+                        ConfigurationEvent.configuration_id == configuration_id
+                    )
+                )
+                session.execute(
+                    delete(ConfigurationRevision).where(
+                        ConfigurationRevision.configuration_id == configuration_id
+                    )
+                )
+                session.execute(
+                    delete(Configuration).where(
+                        Configuration.id == configuration_id
+                    )
+                )
+            session.execute(
+                delete(WorkloadQuotaUsage).where(
+                    WorkloadQuotaUsage.institution_id == institution_id
+                )
+            )
+            session.execute(
+                delete(WorkloadQuotaPolicy).where(
+                    WorkloadQuotaPolicy.institution_id == institution_id,
+                    WorkloadQuotaPolicy.workload_key == "connector_refresh",
+                )
+            )

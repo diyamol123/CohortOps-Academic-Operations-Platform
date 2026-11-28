@@ -17,6 +17,13 @@ AGENT_SEQUENCE = [
 
 def run_student_support_workflow(
     student_case: StudentCaseInput,
+    *,
+    institution_id: str | None = None,
+    program_id: str | None = None,
+    model_capability_enabled: bool = False,
+    model_configuration_id: str | None = None,
+    model_configuration_revision: int | None = None,
+    model_configuration_hash: str | None = None,
 ) -> WorkflowContext:
     """Execute the conditional LangGraph workflow and return its completed context."""
 
@@ -31,6 +38,12 @@ def run_student_support_workflow(
         {
             "context": initial_context,
             "node_trace": [],
+            "model_capability_enabled": model_capability_enabled,
+            "institution_id": institution_id,
+            "program_id": program_id,
+            "model_configuration_id": model_configuration_id,
+            "model_configuration_revision": model_configuration_revision,
+            "model_configuration_hash": model_configuration_hash,
         }
     )
 

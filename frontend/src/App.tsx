@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import './App.css'
+import P1Workspace from './P1Workspace'
 
 type CaseInput = {
   case_id: string
@@ -180,7 +181,7 @@ function getEvidenceDisplayValue(value: Evidence['value']): string {
   return String(value)
 }
 
-function App() {
+function AA004App() {
   const [caseData, setCaseData] = useState<CaseInput>(initialCase)
   const [result, setResult] = useState<WorkflowResult | null>(null)
   const [audit, setAudit] = useState<unknown>(null)
@@ -891,6 +892,16 @@ function App() {
       </main>
     </div>
   )
+}
+
+function App() {
+  const [workspace, setWorkspace] = useState<'p1' | 'aa004'>('p1')
+  return workspace === 'p1'
+    ? <P1Workspace onBack={() => setWorkspace('aa004')} />
+    : <div className="aa004-wrapper">
+        <div className="aa004-switch"><button type="button" onClick={() => setWorkspace('p1')}>Back to CohortOps P1</button></div>
+        <AA004App />
+      </div>
 }
 
 export default App

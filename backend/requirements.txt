@@ -28,3 +28,9 @@ watchfiles==1.3.0
 websockets==17.4
 langgraph==1.2.20
 google-genai==3.1.0
+
+# P1 PostgreSQL persistence
+SQLAlchemy==2.0.41
+alembic==1.16.1
+psycopg[binary]==3.2.9
+PyJWT[crypto]==2.10.1

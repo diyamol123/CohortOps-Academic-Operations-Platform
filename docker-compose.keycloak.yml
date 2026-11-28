@@ -1,0 +1,15 @@
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.2.5
+    command: ["start-dev", "--http-port=8080"]
+    env_file:
+      - .env.keycloak
+    ports:
+      - "8180:8080"
+    restart: unless-stopped
+
+  backend:
+    environment:
+      OIDC_ISSUER: "http://localhost:8180/realms/cohortops"
+      OIDC_AUDIENCE: "cohortops-frontend"
+      OIDC_JWKS_URL: "http://host.docker.internal:8180/realms/cohortops/protocol/openid-connect/certs"
