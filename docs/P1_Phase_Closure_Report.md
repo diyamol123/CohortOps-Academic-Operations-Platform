@@ -95,7 +95,7 @@ The P1 implementation retains the deterministic student-support decision behavio
 P0 baseline identity references:
 
 - P0 source manifest SHA-256: `02e59142acc9d6ac4d3f087d88efbaa2a270c0899ebd566e7094da22f533d7bd`.
-- P0 fresh Repomix SHA-256: `8d7eea7e6c7dfdce23238b64dc8e84451850b2aa483a7b3c4a220f466e86844a`.
+- P0 fresh Repomix SHA-256: `dab3af9f398fae0b35e12110b2007ce5214009d96cdbf67a85088c099f04c0c7`.
 - P0 formal closure approval was recorded as pending in the baseline identity document; this report does not claim retrospective formal P0 approval.
 - P0 recorded runtime: Python 3.11.0, Node v24.19.0, npm 11.17.0, Repomix 1.19.0.
 
