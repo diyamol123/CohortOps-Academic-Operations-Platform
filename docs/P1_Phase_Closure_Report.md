@@ -9,17 +9,18 @@ Review date: 2026-11-28
 - Base commit: `4a76e56ffe3bac872941f41c4796f6ec7183dfb2`
 - Tested implementation commit: `691bbf06ad905ff581648c7f7ce7ea04590471a0` (`feat(P1): complete database foundation and support workspace`).
 - Current migration: `c89b9b4114c5` (single Alembic head)
-- Reviewed source: Repomix snapshot generated from the current uncommitted working tree
+- Reviewed source: Final sanitized Repomix snapshot generated from the committed P1 reconciliation revision.
 
 ## Reviewed-source snapshot
 
-- Snapshot: `../CohortOps-P1-Reviewed-Source.xml`
-- Snapshot status: final parsable XML snapshot generated after this report update on 2026-11-28; includes the closure report and all three V-01 acceptance-test implementations.
-- Repomix version: `1.19.0`.
-- Packed source entries: `170` files; XML artifact size: approximately `1.1 MB`.
-- XML parsing and file-entry validation: PASS. The six local working backup files and nested `baseline/P0/P0_Fresh_Repomix.xml` are excluded. `.env.example` is included; no secret-bearing `.env` file is included.
-- Repomix security scan: no suspicious files detected.
-- SHA-256 is supplied separately in `CohortOps-P1-Reviewed-Source-checksum.txt` with the final source artifact.
+- Previous review snapshot: superseded by the final committed-source snapshot.
+
+- Final snapshot: `CohortOps-P1-Final-Reviewed-Source.xml`.
+
+- The final Repomix version, packed file count, XML artifact size, validation results and SHA-256 are recorded in the final maintainer follow-up comment and accompanying checksum artifact.
+
+- The final snapshot excludes the six local working backup files, `.git` internals and nested `baseline/P0/P0_Fresh_Repomix.xml`. `.env.example` is included; secret-bearing `.env` files are excluded.
+
 - A01 test identifier: `test_case_api_list_enforces_institution_and_team_scope`.
 - Test fixture identifier: `case_api_context`.
 - A01 integrated test result: 1 passed.
