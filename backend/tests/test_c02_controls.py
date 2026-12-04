@@ -15,13 +15,19 @@ from backend.app.models.c02_controls import (
     WorkloadQuotaPolicy,
     WorkloadQuotaUsage,
 )
-from backend.app.models.learners import Learner, Enrollment
+from backend.app.models.learners import Learner, Enrollment, LearnerSourceAlias
 from backend.app.models.learning_events import (
     Connector,
     LearningEvent,
     LearningEventRevision,
 )
 from backend.app.models.configuration import Configuration
+from backend.app.models.p2_monitoring import (
+    ConnectorCheckpoint,
+    ConnectorQuarantineRecord,
+    ConnectorFeedHealth,
+    SupportPolicyRun,
+)
 from backend.app.services.scope_service import resolve_effective_access
 from backend.app.services.access_service import (
     AccessDenied,
@@ -190,6 +196,27 @@ def c02_context():
         session.execute(
             delete(IdentityReconciliationProposal).where(
                 IdentityReconciliationProposal.institution_id == institution_id
+            )
+        )
+        # Remove P2 records referencing refresh runs/connectors first.
+        session.execute(
+            delete(SupportPolicyRun).where(
+                SupportPolicyRun.institution_id == institution_id
+            )
+        )
+        session.execute(
+            delete(ConnectorQuarantineRecord).where(
+                ConnectorQuarantineRecord.institution_id == institution_id
+            )
+        )
+        session.execute(
+            delete(ConnectorCheckpoint).where(
+                ConnectorCheckpoint.institution_id == institution_id
+            )
+        )
+        session.execute(
+            delete(ConnectorFeedHealth).where(
+                ConnectorFeedHealth.institution_id == institution_id
             )
         )
         session.execute(
@@ -741,6 +768,25 @@ def test_connector_worker_fails_closed_without_published_configuration(c02_conte
             )
         ).scalars().first()
 
+        previous_success = datetime.now(timezone.utc)
+        session.add(
+            ConnectorCheckpoint(
+                institution_id=context["institution"],
+                connector_id=connector.id,
+                source_watermark="known-good-watermark",
+            )
+        )
+        session.add(
+            ConnectorFeedHealth(
+                institution_id=context["institution"],
+                connector_id=connector.id,
+                status="fresh",
+                freshness_limit_seconds=86400,
+                last_attempt_at=previous_success,
+                last_success_at=previous_success,
+            )
+        )
+
         run = queue_connector_refresh(
             session,
             access=_access(session, context, "operator"),
@@ -760,6 +806,30 @@ def test_connector_worker_fails_closed_without_published_configuration(c02_conte
         assert saved_run.status == "failed"
         assert saved_run.completed_at is not None
         assert saved_run.records_seen == 0
+
+        checkpoint = session.execute(
+            select(ConnectorCheckpoint).where(
+                ConnectorCheckpoint.institution_id == context["institution"],
+                ConnectorCheckpoint.connector_id == saved_run.connector_id,
+            )
+        ).scalar_one()
+        assert checkpoint.source_watermark == "known-good-watermark"
+
+        health = session.execute(
+            select(ConnectorFeedHealth).where(
+                ConnectorFeedHealth.institution_id == context["institution"],
+                ConnectorFeedHealth.connector_id == saved_run.connector_id,
+            )
+        ).scalar_one()
+        assert health.status == "stale"
+        assert health.last_success_at is not None
+        assert abs(
+            (
+                health.last_success_at.replace(tzinfo=timezone.utc)
+                - previous_success
+            ).total_seconds()
+        ) < 1
+        assert health.last_failure_code == "published_configuration_unavailable"
 
 
 def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
@@ -799,6 +869,13 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
             ).scalars().first()
             connector_id = connector.id
             connector_key = connector.connector_key
+            session.add(
+                ConnectorCheckpoint(
+                    institution_id=institution_id,
+                    connector_id=connector_id,
+                    source_watermark="previous-watermark",
+                )
+            )
 
             session.add(
                 Learner(
@@ -833,6 +910,14 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
                     revision=1,
                 )
             )
+            session.add(
+                LearnerSourceAlias(
+                    institution_id=institution_id,
+                    learner_id=learner_id,
+                    connector_key=connector_key,
+                    external_entity_key="external-student-001",
+                )
+            )
 
         def fake_test_adapter(**kwargs):
             return [], "test-watermark"
@@ -853,6 +938,9 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
                 content={
                     "adapter": "json_feed",
                     "connector_key": connector_key,
+                    "field_mappings": {
+                        "external_student_id": "student_ref",
+                    },
                 },
             )
             configuration_id = config.id
@@ -898,6 +986,7 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
             run_id = queued.id
 
         def fake_worker_adapter(**kwargs):
+            assert kwargs.get("cursor") == "previous-watermark"
             return [
                 {
                     "enrollment_id": str(enrollment_id),
@@ -906,7 +995,31 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
                     "revision": 1,
                     "kind": "attendance",
                     "provenance": {"source": "integration-test"},
-                }
+                },
+                {
+                    "student_ref": "external-student-001",
+                    "occurred_at": "2026-01-03T12:00:00+00:00",
+                    "external_event_id": "worker-external-id-event",
+                    "revision": 1,
+                    "kind": "attendance",
+                    "provenance": {"source": "integration-test"},
+                },
+                {
+                    "student_ref": "unknown-student-999",
+                    "occurred_at": "2026-01-04T12:00:00+00:00",
+                    "external_event_id": "worker-unknown-id-event",
+                    "revision": 1,
+                    "kind": "attendance",
+                    "provenance": {"source": "integration-test"},
+                },
+                {
+                    "enrollment_id": "not-a-valid-uuid",
+                    "occurred_at": "2026-01-02T12:00:00+00:00",
+                    "external_event_id": "private-event-identifier",
+                    "revision": 1,
+                    "kind": "attendance",
+                    "provenance": {"source": "integration-test"},
+                },
             ], "worker-watermark"
 
         monkeypatch.setattr(
@@ -917,17 +1030,76 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
         result = run_connector_refresh(run_id)
 
         assert result["status"] == "succeeded"
-        assert result["records_seen"] == 1
-        assert result["records_created"] == 1
+        assert result["records_seen"] == 4
+        assert result["records_created"] == 2
         assert result["records_updated"] == 0
+        assert result["records_quarantined"] == 2
 
         with factory() as session:
             saved_run = session.get(ConnectorRefreshRun, run_id)
             assert saved_run.status == "succeeded"
             assert saved_run.source_watermark == "worker-watermark"
-            assert saved_run.records_seen == 1
-            assert saved_run.records_created == 1
+            assert saved_run.records_seen == 4
+            assert saved_run.records_created == 2
             assert saved_run.completed_at is not None
+
+            quarantine = session.execute(
+                select(ConnectorQuarantineRecord).where(
+                    ConnectorQuarantineRecord.institution_id == institution_id,
+                    ConnectorQuarantineRecord.connector_id == connector_id,
+                    ConnectorQuarantineRecord.refresh_run_id == run_id,
+                )
+            ).scalars().all()
+
+            assert len(quarantine) == 2
+            assert {item.reason_code for item in quarantine} == {
+                "invalid_enrollment_id",
+                "identity_not_found",
+            }
+            invalid_enrollment_quarantine = next(
+                item for item in quarantine
+                if item.reason_code == "invalid_enrollment_id"
+            )
+            quarantine = invalid_enrollment_quarantine
+
+            assert quarantine.status == "quarantined"
+            assert len(quarantine.payload_digest) == 64
+            assert quarantine.external_event_id is None
+            assert quarantine.safe_record == {
+                "field_types": {
+                    "enrollment_id": "str",
+                    "occurred_at": "str",
+                    "external_event_id": "str",
+                    "revision": "int",
+                    "kind": "str",
+                    "provenance": "dict",
+                }
+            }
+            assert "private-event-identifier" not in str(quarantine.safe_record)
+
+            checkpoint = session.execute(
+                select(ConnectorCheckpoint).where(
+                    ConnectorCheckpoint.institution_id == institution_id,
+                    ConnectorCheckpoint.connector_id == connector_id,
+                )
+            ).scalar_one()
+
+            assert checkpoint.source_watermark == "worker-watermark"
+            assert checkpoint.last_successful_run_id == run_id
+            assert checkpoint.configuration_id == configuration_id
+            assert checkpoint.configuration_revision == revision_number
+            assert checkpoint.program_id == program_id
+
+            feed_health = session.execute(
+                select(ConnectorFeedHealth).where(
+                    ConnectorFeedHealth.institution_id == institution_id,
+                    ConnectorFeedHealth.connector_id == connector_id,
+                )
+            ).scalar_one()
+
+            assert feed_health.status == "fresh"
+            assert feed_health.last_success_at is not None
+            assert feed_health.last_failure_code is None
 
             event = session.execute(
                 select(LearningEvent).where(
@@ -946,14 +1118,17 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
             assert event_revision.provenance["connector_key"] == connector_key
             assert event_revision.provenance["configuration_revision"] == 1
 
+            external_event = session.execute(
+                select(LearningEvent).where(
+                    LearningEvent.enrollment_id == enrollment_id,
+                    LearningEvent.external_event_id == "worker-external-id-event",
+                )
+            ).scalar_one()
+            assert external_event.enrollment_id == enrollment_id
+
     finally:
         with factory.begin() as session:
-            if run_id is not None:
-                session.execute(
-                    delete(ConnectorRefreshRun).where(
-                        ConnectorRefreshRun.id == run_id
-                    )
-                )
+            # Delete event history before its parent event.
             session.execute(
                 delete(LearningEventRevision).where(
                     LearningEventRevision.learning_event_id.in_(
@@ -966,6 +1141,41 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
             session.execute(
                 delete(LearningEvent).where(
                     LearningEvent.enrollment_id == enrollment_id
+                )
+            )
+
+            # Remove P2 rows that reference this refresh run/connector.
+            if run_id is not None:
+                session.execute(
+                    delete(SupportPolicyRun).where(
+                        SupportPolicyRun.refresh_run_id == run_id
+                    )
+                )
+                session.execute(
+                    delete(ConnectorQuarantineRecord).where(
+                        ConnectorQuarantineRecord.refresh_run_id == run_id
+                    )
+                )
+                session.execute(
+                    delete(ConnectorCheckpoint).where(
+                        ConnectorCheckpoint.last_successful_run_id == run_id
+                    )
+                )
+                session.execute(
+                    delete(ConnectorRefreshRun).where(
+                        ConnectorRefreshRun.id == run_id
+                    )
+                )
+
+            session.execute(
+                delete(ConnectorFeedHealth).where(
+                    ConnectorFeedHealth.connector_id == connector_id
+                )
+            )
+            session.execute(
+                delete(LearnerSourceAlias).where(
+                    LearnerSourceAlias.institution_id == institution_id,
+                    LearnerSourceAlias.learner_id == learner_id,
                 )
             )
             session.execute(
@@ -990,6 +1200,334 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
                         Configuration.id == configuration_id
                     )
                 )
+            session.execute(
+                delete(WorkloadQuotaUsage).where(
+                    WorkloadQuotaUsage.institution_id == institution_id
+                )
+            )
+            session.execute(
+                delete(WorkloadQuotaPolicy).where(
+                    WorkloadQuotaPolicy.institution_id == institution_id,
+                    WorkloadQuotaPolicy.workload_key == "connector_refresh",
+                )
+            )
+
+
+def test_connector_worker_stops_on_ambiguous_identity_without_advancing_checkpoint(
+    c02_context, monkeypatch
+):
+    from backend.app.models.configuration import (
+        ConfigurationEvent,
+        ConfigurationRevision,
+    )
+    from backend.app.services.configuration_service import (
+        create_configuration,
+        test_configuration,
+        publish_configuration,
+    )
+    from backend.app.services.c02_control_service import create_quota_policy
+    from backend.app.workers.connector_refresh_worker import run_connector_refresh
+
+    context = c02_context
+    factory = context["factory"]
+    institution_id = context["institution"]
+    program_id = context["program"]
+    admin_id = context["identities"]["config_admin"]
+    operator_id = context["identities"]["operator"]
+
+    learner_id = uuid4()
+    cohort_ids = [uuid4(), uuid4()]
+    enrollment_ids = [uuid4(), uuid4()]
+    configuration_id = None
+    connector_id = None
+    run_id = None
+    previous_success = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+
+    try:
+        with factory.begin() as session:
+            connector = session.execute(
+                select(Connector).where(
+                    Connector.institution_id == institution_id,
+                    Connector.program_id == program_id,
+                    Connector.status == "active",
+                )
+            ).scalars().first()
+            assert connector is not None
+            connector_id = connector.id
+            connector_key = connector.connector_key
+
+            session.add(
+                ConnectorCheckpoint(
+                    institution_id=institution_id,
+                    connector_id=connector_id,
+                    source_watermark="previous-watermark",
+                )
+            )
+            session.add(
+                ConnectorFeedHealth(
+                    institution_id=institution_id,
+                    connector_id=connector_id,
+                    status="fresh",
+                    freshness_limit_seconds=86400,
+                    last_success_at=previous_success,
+                )
+            )
+            session.add(
+                Learner(
+                    id=learner_id,
+                    institution_id=institution_id,
+                    status="active",
+                )
+            )
+            for index, cohort_id in enumerate(cohort_ids):
+                session.add(
+                    Cohort(
+                        id=cohort_id,
+                        institution_id=institution_id,
+                        program_id=program_id,
+                        name=f"Ambiguous Identity Cohort {index + 1}",
+                        academic_year="2026",
+                        code=f"AMB-{uuid4().hex[:8]}",
+                        lifecycle="active",
+                        timezone="UTC",
+                        status="active",
+                    )
+                )
+            session.flush()
+
+            for enrollment_id, cohort_id in zip(enrollment_ids, cohort_ids):
+                session.add(
+                    Enrollment(
+                        id=enrollment_id,
+                        institution_id=institution_id,
+                        learner_id=learner_id,
+                        program_id=program_id,
+                        cohort_id=cohort_id,
+                        status="active",
+                        start_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                        revision=1,
+                    )
+                )
+
+            session.add(
+                LearnerSourceAlias(
+                    institution_id=institution_id,
+                    learner_id=learner_id,
+                    connector_key=connector_key,
+                    external_entity_key="ambiguous-student-001",
+                )
+            )
+
+        monkeypatch.setattr(
+            "backend.app.services.configuration_service.execute_registered_adapter",
+            lambda **kwargs: ([], "test-watermark"),
+        )
+
+        with factory.begin() as session:
+            config, revision = create_configuration(
+                session,
+                access=_access(session, context, "config_admin"),
+                actor_id=admin_id,
+                institution_id=institution_id,
+                program_id=program_id,
+                kind="connector",
+                content={
+                    "adapter": "json_feed",
+                    "connector_key": connector_key,
+                    "field_mappings": {
+                        "external_student_id": "student_ref",
+                    },
+                },
+            )
+            configuration_id = config.id
+            revision_number = revision.revision
+
+        with factory.begin() as session:
+            tested = test_configuration(
+                session,
+                access=_access(session, context, "config_admin"),
+                actor_id=admin_id,
+                configuration_id=configuration_id,
+                expected_revision=revision_number,
+            )
+            assert tested.test_result["passed"] is True
+
+        with factory.begin() as session:
+            publish_configuration(
+                session,
+                access=_access(session, context, "config_admin"),
+                actor_id=admin_id,
+                configuration_id=configuration_id,
+                expected_revision=revision_number,
+            )
+
+        with factory.begin() as session:
+            create_quota_policy(
+                session,
+                access=_access(session, context, "config_admin"),
+                institution_id=institution_id,
+                workload_key="connector_refresh",
+                max_units=2,
+                window_seconds=3600,
+            )
+
+        with factory.begin() as session:
+            queued = queue_connector_refresh(
+                session,
+                access=_access(session, context, "operator"),
+                actor_id=operator_id,
+                institution_id=institution_id,
+                connector_id=connector_id,
+            )
+            run_id = queued.id
+
+        def fake_worker_adapter(**kwargs):
+            assert kwargs.get("cursor") == "previous-watermark"
+            return [
+                {
+                    "student_ref": "ambiguous-student-001",
+                    "occurred_at": "2026-12-01T10:00:00+00:00",
+                    "external_event_id": "ambiguous-worker-event",
+                    "revision": 1,
+                    "kind": "attendance",
+                    "provenance": {"source": "ambiguous-identity-test"},
+                },
+            ], "must-not-be-committed-watermark"
+
+        monkeypatch.setattr(
+            "backend.app.workers.connector_refresh_worker.execute_registered_adapter",
+            fake_worker_adapter,
+        )
+
+        result = run_connector_refresh(run_id)
+
+        assert result["status"] == "failed"
+        assert result["failure_code"] == "identity_ambiguous"
+
+        with factory() as session:
+            saved_run = session.get(ConnectorRefreshRun, run_id)
+            assert saved_run.status == "failed"
+            assert saved_run.failure_code == "identity_ambiguous"
+            assert saved_run.completed_at is not None
+
+            checkpoint = session.execute(
+                select(ConnectorCheckpoint).where(
+                    ConnectorCheckpoint.institution_id == institution_id,
+                    ConnectorCheckpoint.connector_id == connector_id,
+                )
+            ).scalar_one()
+            assert checkpoint.source_watermark == "previous-watermark"
+            assert checkpoint.last_successful_run_id is None
+
+            quarantine = session.execute(
+                select(ConnectorQuarantineRecord).where(
+                    ConnectorQuarantineRecord.institution_id == institution_id,
+                    ConnectorQuarantineRecord.connector_id == connector_id,
+                    ConnectorQuarantineRecord.refresh_run_id == run_id,
+                )
+            ).scalars().all()
+            assert len(quarantine) == 1
+            assert quarantine[0].reason_code == "identity_ambiguous"
+            assert quarantine[0].status == "quarantined"
+
+            health = session.execute(
+                select(ConnectorFeedHealth).where(
+                    ConnectorFeedHealth.institution_id == institution_id,
+                    ConnectorFeedHealth.connector_id == connector_id,
+                )
+            ).scalar_one()
+            assert health.status == "stale"
+            assert health.last_success_at == previous_success
+            assert health.last_failure_code == "identity_ambiguous"
+
+            event = session.execute(
+                select(LearningEvent).where(
+                    LearningEvent.external_event_id == "ambiguous-worker-event",
+                )
+            ).scalars().all()
+            assert event == []
+
+    finally:
+        with factory.begin() as session:
+            if run_id is not None:
+                event_ids = select(LearningEvent.id).where(
+                    LearningEvent.enrollment_id.in_(enrollment_ids)
+                )
+                session.execute(
+                    delete(LearningEventRevision).where(
+                        LearningEventRevision.learning_event_id.in_(event_ids)
+                    )
+                )
+                session.execute(
+                    delete(LearningEvent).where(
+                        LearningEvent.enrollment_id.in_(enrollment_ids)
+                    )
+                )
+                session.execute(
+                    delete(SupportPolicyRun).where(
+                        SupportPolicyRun.refresh_run_id == run_id
+                    )
+                )
+                session.execute(
+                    delete(ConnectorQuarantineRecord).where(
+                        ConnectorQuarantineRecord.refresh_run_id == run_id
+                    )
+                )
+                session.execute(
+                    delete(ConnectorRefreshRun).where(
+                        ConnectorRefreshRun.id == run_id
+                    )
+                )
+
+            if connector_id is not None:
+                session.execute(
+                    delete(ConnectorCheckpoint).where(
+                        ConnectorCheckpoint.institution_id == institution_id,
+                        ConnectorCheckpoint.connector_id == connector_id,
+                    )
+                )
+                session.execute(
+                    delete(ConnectorFeedHealth).where(
+                        ConnectorFeedHealth.institution_id == institution_id,
+                        ConnectorFeedHealth.connector_id == connector_id,
+                    )
+                )
+
+            session.execute(
+                delete(LearnerSourceAlias).where(
+                    LearnerSourceAlias.institution_id == institution_id,
+                    LearnerSourceAlias.learner_id == learner_id,
+                )
+            )
+            session.execute(
+                delete(Enrollment).where(
+                    Enrollment.id.in_(enrollment_ids)
+                )
+            )
+            session.execute(
+                delete(Learner).where(Learner.id == learner_id)
+            )
+            session.execute(
+                delete(Cohort).where(Cohort.id.in_(cohort_ids))
+            )
+
+            if configuration_id is not None:
+                session.execute(
+                    delete(ConfigurationEvent).where(
+                        ConfigurationEvent.configuration_id == configuration_id
+                    )
+                )
+                session.execute(
+                    delete(ConfigurationRevision).where(
+                        ConfigurationRevision.configuration_id == configuration_id
+                    )
+                )
+                session.execute(
+                    delete(Configuration).where(
+                        Configuration.id == configuration_id
+                    )
+                )
+
             session.execute(
                 delete(WorkloadQuotaUsage).where(
                     WorkloadQuotaUsage.institution_id == institution_id

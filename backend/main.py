@@ -21,6 +21,7 @@ from backend.app.services.scope_service import (
 from backend.app.services.audit_service import get_audit_record
 from backend.app.services.workflow_service import run_student_support_workflow
 from backend.app.services.c02_control_service import consume_workload_quota
+from backend.app.services.policy_service import resolve_published_support_policy
 
 
 app = FastAPI(
@@ -149,6 +150,12 @@ def run_workflow(
         model_enabled = False
 
     try:
+        published_policy = resolve_published_support_policy(
+            session,
+            institution_id=payload.institution_id,
+            program_id=payload.program_id,
+        )
+
         result = run_student_support_workflow(
             payload.student_case,
             institution_id=str(payload.institution_id),
@@ -163,6 +170,16 @@ def run_workflow(
             ),
             model_configuration_hash=(
                 published_revision.content_hash if published_revision else None
+            ),
+            support_policy=(published_policy['policy'] if published_policy else None),
+            policy_configuration_id=(
+                published_policy['configuration_id'] if published_policy else None
+            ),
+            policy_configuration_revision=(
+                published_policy['revision'] if published_policy else None
+            ),
+            policy_configuration_hash=(
+                published_policy['content_hash'] if published_policy else None
             ),
         )
         return result.model_dump(mode="json")

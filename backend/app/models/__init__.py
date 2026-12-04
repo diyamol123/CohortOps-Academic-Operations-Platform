@@ -79,3 +79,17 @@ __all__.extend([
     "ConnectorRefreshRun",
     "IdentityReconciliationProposal",
 ])
+
+from backend.app.models.p2_monitoring import (
+    ConnectorCheckpoint,
+    ConnectorQuarantineRecord,
+    ConnectorFeedHealth,
+    SupportPolicyRun,
+)
+
+__all__.extend([
+    "ConnectorCheckpoint",
+    "ConnectorQuarantineRecord",
+    "ConnectorFeedHealth",
+    "SupportPolicyRun",
+])

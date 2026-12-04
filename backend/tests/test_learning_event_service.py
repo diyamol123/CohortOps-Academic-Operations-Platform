@@ -135,7 +135,16 @@ def event_context():
         )
 
 
-def submit_event(context, revision, external_id="source-event-001"):
+def submit_event(
+    context,
+    revision,
+    external_id="source-event-001",
+    *,
+    occurred_at=None,
+    kind="attendance_recorded",
+    provenance=None,
+    return_status=False,
+):
     with context["factory"]() as session:
         return ingest_learning_event(
             session,
@@ -145,9 +154,14 @@ def submit_event(context, revision, external_id="source-event-001"):
             enrollment_id=context["enrollment"],
             external_event_id=external_id,
             revision=revision,
-            kind="attendance_recorded",
-            occurred_at=datetime.now(timezone.utc),
-            provenance={"source": "integration-test"},
+            kind=kind,
+            occurred_at=occurred_at or datetime.now(timezone.utc),
+            provenance=(
+                provenance
+                if provenance is not None
+                else {"source": "integration-test"}
+            ),
+            return_status=return_status,
         )
 
 
@@ -187,14 +201,49 @@ def test_accepts_sequential_revisions_and_preserves_history(event_context):
     assert history == [1, 2, 3]
 
 
-def test_rejects_duplicate_revision_and_rolls_back(event_context):
-    submit_event(event_context, 1)
+def test_exact_duplicate_revision_is_a_no_op(event_context):
+    timestamp = datetime(2026, 11, 29, 10, 0, tzinfo=timezone.utc)
+
+    original = submit_event(
+        event_context, 1, "exact-replay-event",
+        occurred_at=timestamp,
+    )
+
+    replay, created = submit_event(
+        event_context, 1, "exact-replay-event",
+        occurred_at=timestamp,
+        provenance={
+            "source": "integration-test",
+            "connector_key": "TEST-CONN",
+            "configuration_revision": 2,
+        },
+        return_status=True,
+    )
+
+    assert replay.id == original.id
+    assert created is False
+
+    latest, history = get_event_state(event_context, "exact-replay-event")
+    assert latest == 1
+    assert history == [1]
+
+
+def test_duplicate_revision_with_changed_content_is_rejected(event_context):
+    timestamp = datetime(2026, 11, 29, 10, 0, tzinfo=timezone.utc)
+
+    submit_event(
+        event_context, 1, "changed-replay-event",
+        occurred_at=timestamp,
+    )
 
     with pytest.raises(LearningEventRevisionConflict):
-        submit_event(event_context, 1)
+        submit_event(
+            event_context, 1, "changed-replay-event",
+            occurred_at=timestamp,
+            kind="attendance_absent",
+        )
 
-    latest, history = get_event_state(event_context)
-
+    latest, history = get_event_state(event_context, "changed-replay-event")
     assert latest == 1
     assert history == [1]
 
@@ -278,31 +327,33 @@ def test_rejects_naive_source_timestamp(event_context):
             )
 
 
-def test_concurrent_duplicate_revision_accepts_only_one(event_context):
+def test_concurrent_duplicate_revision_is_idempotent(event_context):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
 
     barrier = Barrier(2)
+    timestamp = datetime(2026, 11, 29, 10, 0, tzinfo=timezone.utc)
 
     def concurrent_submit():
         barrier.wait(timeout=10)
-
-        try:
-            submit_event(event_context, 1, "concurrent-event-001")
-            return "accepted"
-        except LearningEventRevisionConflict:
-            return "rejected"
+        _, created = submit_event(
+            event_context,
+            1,
+            "concurrent-event-001",
+            occurred_at=timestamp,
+            return_status=True,
+        )
+        return "created" if created else "replayed"
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         results = list(executor.map(lambda _: concurrent_submit(), range(2)))
 
-    assert results.count("accepted") == 1
-    assert results.count("rejected") == 1
+    assert results.count("created") == 1
+    assert results.count("replayed") == 1
 
     latest, history = get_event_state(
         event_context, "concurrent-event-001"
     )
-
     assert latest == 1
     assert history == [1]
 

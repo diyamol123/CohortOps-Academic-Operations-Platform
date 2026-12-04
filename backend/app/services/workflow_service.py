@@ -24,6 +24,10 @@ def run_student_support_workflow(
     model_configuration_id: str | None = None,
     model_configuration_revision: int | None = None,
     model_configuration_hash: str | None = None,
+    support_policy: dict | None = None,
+    policy_configuration_id: str | None = None,
+    policy_configuration_revision: int | None = None,
+    policy_configuration_hash: str | None = None,
 ) -> WorkflowContext:
     """Execute the conditional LangGraph workflow and return its completed context."""
 
@@ -44,6 +48,10 @@ def run_student_support_workflow(
             "model_configuration_id": model_configuration_id,
             "model_configuration_revision": model_configuration_revision,
             "model_configuration_hash": model_configuration_hash,
+            "support_policy": support_policy,
+            "policy_configuration_id": policy_configuration_id,
+            "policy_configuration_revision": policy_configuration_revision,
+            "policy_configuration_hash": policy_configuration_hash,
         }
     )
 

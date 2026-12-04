@@ -188,6 +188,17 @@ class ConnectorRefreshRun(Base):
         CheckConstraint("records_seen >= 0", name="ck_refresh_seen"),
         CheckConstraint("records_created >= 0", name="ck_refresh_created"),
         CheckConstraint("records_updated >= 0", name="ck_refresh_updated"),
+        UniqueConstraint(
+            "institution_id",
+            "connector_id",
+            "id",
+            name="uq_refresh_run_institution_connector_id",
+        ),
+        UniqueConstraint(
+            "institution_id",
+            "id",
+            name="uq_refresh_run_institution_id",
+        ),
     )
 
 

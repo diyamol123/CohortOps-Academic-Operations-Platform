@@ -25,6 +25,9 @@ def record_workflow(
     model_configuration_id: str | None = None,
     model_configuration_revision: int | None = None,
     model_configuration_hash: str | None = None,
+    policy_configuration_id: str | None = None,
+    policy_configuration_revision: int | None = None,
+    policy_configuration_hash: str | None = None,
 ) -> str:
     """Persist a workflow execution and its traceable evidence."""
 
@@ -60,6 +63,12 @@ def record_workflow(
             ),
             model_configuration_revision=model_configuration_revision,
             model_configuration_hash=model_configuration_hash,
+            policy_configuration_id=(
+                UUID(str(policy_configuration_id))
+                if policy_configuration_id else None
+            ),
+            policy_configuration_revision=policy_configuration_revision,
+            policy_configuration_hash=policy_configuration_hash,
             timestamp=datetime.now(timezone.utc),
             input_reference=student_case.get("case_id"),
             agent_sequence=deepcopy(agent_sequence),
@@ -101,6 +110,12 @@ def get_audit_record(audit_reference: str) -> dict | None:
             ),
             "model_configuration_revision": record.model_configuration_revision,
             "model_configuration_hash": record.model_configuration_hash,
+            "policy_configuration_id": (
+                str(record.policy_configuration_id)
+                if record.policy_configuration_id else None
+            ),
+            "policy_configuration_revision": record.policy_configuration_revision,
+            "policy_configuration_hash": record.policy_configuration_hash,
             "input_reference": record.input_reference,
             "agent_sequence": deepcopy(record.agent_sequence),
             "agent_outputs": deepcopy(record.agent_outputs),

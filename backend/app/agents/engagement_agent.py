@@ -6,8 +6,6 @@ from backend.app.models.schemas import (
     ValidatedCase,
 )
 
-
-# Configurable MVP demonstration assumptions, not official policy.
 HIGH_CONCERN_DAYS = 14
 MODERATE_CONCERN_DAYS = 7
 
@@ -15,11 +13,26 @@ HIGH_CONCERN_SCORE = 20
 MODERATE_CONCERN_SCORE = 10
 
 
-def evaluate_engagement(validated_case: ValidatedCase) -> AgentOutput:
-    """Evaluate engagement evidence without making a final support decision."""
+def evaluate_engagement(
+    validated_case: ValidatedCase,
+    policy: dict | None = None,
+) -> AgentOutput:
+    """Evaluate engagement using published policy or MVP demo defaults."""
 
     days = validated_case.days_since_last_activity
     status = validated_case.engagement_status
+
+    high_days = (
+        policy["high_days_at_least"]
+        if policy is not None else HIGH_CONCERN_DAYS
+    )
+    moderate_days = (
+        policy["moderate_days_at_least"]
+        if policy is not None else MODERATE_CONCERN_DAYS
+    )
+    threshold_type = (
+        "published_policy" if policy is not None else "demo_assumption"
+    )
 
     inconsistencies = []
 
@@ -27,7 +40,7 @@ def evaluate_engagement(validated_case: ValidatedCase) -> AgentOutput:
         days is not None
         and status is not None
         and status.value == "active"
-        and days >= HIGH_CONCERN_DAYS
+        and days >= high_days
     ):
         inconsistencies.append(
             "Engagement status is active, but the last recorded activity "
@@ -38,7 +51,7 @@ def evaluate_engagement(validated_case: ValidatedCase) -> AgentOutput:
         days is not None
         and status is not None
         and status.value == "inactive"
-        and days < MODERATE_CONCERN_DAYS
+        and days < moderate_days
     ):
         inconsistencies.append(
             "Engagement status is inactive, but recorded activity was "
@@ -69,24 +82,25 @@ def evaluate_engagement(validated_case: ValidatedCase) -> AgentOutput:
             output_data={
                 "days_since_last_activity": None,
                 "engagement_status": status.value if status else None,
-                "threshold_type": "demo_assumption",
+                "threshold_type": threshold_type,
+                "high_threshold_days": high_days,
+                "moderate_threshold_days": moderate_days,
+                "inconsistencies": inconsistencies,
             },
         )
 
-    if days >= HIGH_CONCERN_DAYS:
+    if days >= high_days:
         flag = "HIGH"
         score = HIGH_CONCERN_SCORE
-        summary = "Recent activity is at or beyond the high-concern demo threshold."
-
-    elif days >= MODERATE_CONCERN_DAYS:
+        summary = "Recent activity is at or beyond the high-concern threshold."
+    elif days >= moderate_days:
         flag = "MODERATE"
         score = MODERATE_CONCERN_SCORE
-        summary = "Recent activity is in the moderate-concern demo range."
-
+        summary = "Recent activity is in the moderate-concern range."
     else:
         flag = "NONE"
         score = 0
-        summary = "No inactivity concern was identified by the demo thresholds."
+        summary = "No inactivity concern was identified by the configured thresholds."
 
     evidence = [
         EvidenceItem(
@@ -107,11 +121,11 @@ def evaluate_engagement(validated_case: ValidatedCase) -> AgentOutput:
 
     evidence.append(
         EvidenceItem(
-            source="engagement_demo_thresholds",
+            source="engagement_thresholds",
             detail=(
-                "Demo assumptions: 14 or more days is high concern; "
-                "7 to 13 days is moderate concern; "
-                "below 7 days has no inactivity concern."
+                f"{threshold_type}: {high_days} or more days is high concern; "
+                f"{moderate_days} to {high_days - 1} days is moderate concern; "
+                f"below {moderate_days} days has no inactivity concern."
             ),
         )
     )
@@ -126,9 +140,9 @@ def evaluate_engagement(validated_case: ValidatedCase) -> AgentOutput:
         output_data={
             "days_since_last_activity": days,
             "engagement_status": status.value if status else None,
-            "threshold_type": "demo_assumption",
-            "high_threshold_days": HIGH_CONCERN_DAYS,
-            "moderate_threshold_days": MODERATE_CONCERN_DAYS,
+            "threshold_type": threshold_type,
+            "high_threshold_days": high_days,
+            "moderate_threshold_days": moderate_days,
             "inconsistencies": inconsistencies,
         },
     )

@@ -169,15 +169,6 @@ def test_json_feed_adapter_validates_and_returns_records(monkeypatch):
 
     monkeypatch.setattr(adapter.httpx, "Client", FakeClient)
 
-    records, watermark = adapter.execute_registered_adapter(
-        institution_id=uuid4(),
-        content={
-            "adapter": "json_feed",
-            "endpoint": "https://feed.example.com/events",
-        },
-        credential_binding=None,
-    ) if False else (None, None)
-
     # Exercise the registered adapter directly with a resolved credential.
     records, watermark = adapter._json_feed_adapter(
         {
@@ -195,7 +186,6 @@ def test_json_feed_adapter_validates_and_returns_records(monkeypatch):
     [
         [],
         {"records": "not-a-list"},
-        {"records": [{"external_event_id": "missing-fields"}]},
         {"records": [], "watermark": 123},
     ],
 )
@@ -239,4 +229,184 @@ def test_json_feed_adapter_rejects_malformed_payloads(
         adapter._json_feed_adapter(
             {"endpoint": "https://feed.example.com/events"},
             None,
+        )
+
+
+def test_fixture_adapter_returns_only_explicit_synthetic_records():
+    institution_id = uuid4()
+    enrollment_id = uuid4()
+
+    record = {
+        "enrollment_id": str(enrollment_id),
+        "external_event_id": "fixture:attendance-001",
+        "revision": 1,
+        "kind": "attendance",
+        "occurred_at": "2026-11-28T08:00:00+05:30",
+        "provenance": {"source": "synthetic_fixture"},
+    }
+
+    records, watermark = adapter.execute_registered_adapter(
+        institution_id=institution_id,
+        content={
+            "adapter": "fixture",
+            "synthetic_fixture": True,
+            "records": [record],
+            "watermark": "fixture-watermark-001",
+        },
+        credential_binding=None,
+    )
+
+    assert records == [record]
+    assert watermark == "fixture-watermark-001"
+
+
+def test_fixture_adapter_rejects_missing_synthetic_declaration():
+    with pytest.raises(
+        adapter.ConnectorAdapterError,
+        match="synthetic_fixture_required",
+    ):
+        adapter.execute_registered_adapter(
+            institution_id=uuid4(),
+            content={
+                "adapter": "fixture",
+                "records": [],
+            },
+            credential_binding=None,
+        )
+
+
+def test_fixture_adapter_rejects_credentials():
+    with pytest.raises(
+        adapter.ConnectorAdapterError,
+        match="fixture_credentials_not_supported",
+    ):
+        adapter.execute_registered_adapter(
+            institution_id=uuid4(),
+            content={
+                "adapter": "fixture",
+                "synthetic_fixture": True,
+                "records": [],
+            },
+            credential_binding="secret-ref:00000000-0000-0000-0000-000000000000:test",
+        )
+
+
+def test_fixture_adapter_defers_individual_record_validation():
+    record = {
+        "enrollment_id": str(uuid4()),
+        "external_event_id": "real-source-event-001",
+        "revision": 1,
+        "kind": "attendance",
+        "occurred_at": "2026-11-28T08:00:00+05:30",
+        "provenance": {"source": "synthetic_fixture"},
+    }
+
+    records, watermark = adapter.execute_registered_adapter(
+        institution_id=uuid4(),
+        content={
+            "adapter": "fixture",
+            "synthetic_fixture": True,
+            "records": [record],
+        },
+        credential_binding=None,
+    )
+
+    assert records == [record]
+    assert watermark is None
+
+
+
+def test_live_json_feed_is_disabled_by_default(monkeypatch):
+    monkeypatch.delenv("COHORTOPS_LIVE_CONNECTORS_ENABLED", raising=False)
+    with pytest.raises(adapter.ConnectorAdapterError, match="live_connector_execution_disabled"):
+        adapter.execute_registered_adapter(
+            institution_id=uuid4(),
+            content={"adapter": "json_feed", "endpoint": "https://feed.example.com/events"},
+            credential_binding=None,
+        )
+
+
+def test_live_json_feed_can_only_be_enabled_explicitly(monkeypatch):
+    monkeypatch.setenv("COHORTOPS_LIVE_CONNECTORS_ENABLED", "false")
+    with pytest.raises(adapter.ConnectorAdapterError, match="live_connector_execution_disabled"):
+        adapter.execute_registered_adapter(
+            institution_id=uuid4(),
+            content={"adapter": "json_feed", "endpoint": "https://feed.example.com/events"},
+            credential_binding=None,
+        )
+
+
+def test_fixture_adapter_uses_previous_watermark_as_next_batch_cursor():
+    institution_id = uuid4()
+    first_record = {"external_event_id": "fixture:first"}
+    second_record = {"external_event_id": "fixture:second"}
+
+    records, watermark = adapter.execute_registered_adapter(
+        institution_id=institution_id,
+        content={
+            "adapter": "fixture",
+            "synthetic_fixture": True,
+            "records": [first_record],
+            "watermark": "cursor-1",
+            "cursor_batches": {
+                "cursor-1": {
+                    "records": [second_record],
+                    "watermark": "cursor-2",
+                }
+            },
+        },
+        credential_binding=None,
+    )
+    assert records == [first_record]
+    assert watermark == "cursor-1"
+
+    records, watermark = adapter.execute_registered_adapter(
+        institution_id=institution_id,
+        content={
+            "adapter": "fixture",
+            "synthetic_fixture": True,
+            "records": [first_record],
+            "watermark": "cursor-1",
+            "cursor_batches": {
+                "cursor-1": {
+                    "records": [second_record],
+                    "watermark": "cursor-2",
+                }
+            },
+        },
+        credential_binding=None,
+        cursor="cursor-1",
+    )
+    assert records == [second_record]
+    assert watermark == "cursor-2"
+
+
+def test_fixture_adapter_rejects_unknown_cursor():
+    with pytest.raises(
+        adapter.ConnectorAdapterError,
+        match="fixture_cursor_batch_missing",
+    ):
+        adapter.execute_registered_adapter(
+            institution_id=uuid4(),
+            content={
+                "adapter": "fixture",
+                "synthetic_fixture": True,
+                "records": [],
+                "watermark": "cursor-1",
+                "cursor_batches": {},
+            },
+            credential_binding=None,
+            cursor="unknown-cursor",
+        )
+
+
+def test_json_feed_requires_configured_cursor_parameter(monkeypatch):
+    with pytest.raises(
+        adapter.ConnectorAdapterError,
+        match="connector_cursor_strategy_missing",
+    ):
+        adapter._json_feed_adapter(
+            {"endpoint": "https://feed.example.com/events"},
+            None,
+            cursor="opaque-watermark",
         )

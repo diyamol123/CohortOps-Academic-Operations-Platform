@@ -55,6 +55,15 @@ class WorkflowAuditRecord(Base):
     model_configuration_hash: Mapped[str | None] = mapped_column(
         String(64), nullable=True
     )
+    policy_configuration_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), nullable=True
+    )
+    policy_configuration_revision: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    policy_configuration_hash: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
     timestamp: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now
     )
@@ -88,6 +97,24 @@ class WorkflowAuditRecord(Base):
             "(institution_id IS NULL AND program_id IS NULL) OR "
             "(institution_id IS NOT NULL AND program_id IS NOT NULL)",
             name="ck_workflow_audit_scope_pair",
+        ),
+        CheckConstraint(
+            """
+            (
+                policy_configuration_id IS NULL
+                AND policy_configuration_revision IS NULL
+                AND policy_configuration_hash IS NULL
+            )
+            OR
+            (
+                policy_configuration_id IS NOT NULL
+                AND policy_configuration_revision IS NOT NULL
+                AND policy_configuration_revision > 0
+                AND policy_configuration_hash IS NOT NULL
+                AND length(policy_configuration_hash) = 64
+            )
+            """,
+            name="ck_workflow_audit_policy_reference",
         ),
         ForeignKeyConstraint(
             ["institution_id", "program_id"],

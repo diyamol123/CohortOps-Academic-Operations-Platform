@@ -1,5 +1,7 @@
 """Background execution for institution-scoped connector refresh runs."""
 
+import hashlib
+import json
 import sys
 from datetime import datetime, timezone
 from uuid import UUID
@@ -10,6 +12,12 @@ from backend.app.db.session import get_session_factory
 from backend.app.models.c02_controls import ConnectorRefreshRun
 from backend.app.models.configuration import Configuration, ConfigurationRevision
 from backend.app.models.learning_events import Connector
+from backend.app.models.learners import Enrollment, LearnerSourceAlias
+from backend.app.models.p2_monitoring import (
+    ConnectorCheckpoint,
+    ConnectorFeedHealth,
+    ConnectorQuarantineRecord,
+)
 from backend.app.services.c02_control_service import (
     claim_connector_refresh,
     consume_workload_quota,
@@ -97,6 +105,154 @@ def _parse_timestamp(value):
     return parsed
 
 
+def _record_validation_error(record, adapter_name):
+    """Return a safe reason code for an invalid source record."""
+    if not isinstance(record, dict):
+        return "invalid_record_shape"
+
+    required = {
+        "external_event_id",
+        "revision",
+        "kind",
+        "occurred_at",
+    }
+    if not required.issubset(record):
+        return "missing_required_fields"
+
+    if "enrollment_id" not in record and "external_student_id" not in record:
+        return "missing_required_fields"
+
+    if "enrollment_id" in record:
+        try:
+            UUID(str(record["enrollment_id"]))
+        except (ValueError, TypeError, AttributeError):
+            return "invalid_enrollment_id"
+    else:
+        external_student_id = record["external_student_id"]
+        if (
+            not isinstance(external_student_id, str)
+            or not external_student_id
+            or len(external_student_id) > 200
+        ):
+            return "invalid_external_student_id"
+
+    event_id = record["external_event_id"]
+    if (
+        not isinstance(event_id, str)
+        or not event_id
+        or len(event_id) > 200
+    ):
+        return "invalid_external_event_id"
+
+    revision = record["revision"]
+    if (
+        not isinstance(revision, int)
+        or isinstance(revision, bool)
+        or revision < 1
+    ):
+        return "invalid_source_revision"
+
+    kind = record["kind"]
+    if not isinstance(kind, str) or not kind or len(kind) > 100:
+        return "invalid_event_kind"
+
+    if not isinstance(record.get("provenance", {}), dict):
+        return "invalid_provenance"
+
+    try:
+        _parse_timestamp(record["occurred_at"])
+    except ConnectorAdapterError:
+        return "invalid_event_timestamp"
+
+    if adapter_name == "fixture":
+        if (
+            not event_id.startswith("fixture:")
+            or record.get("provenance", {}).get("source")
+            != "synthetic_fixture"
+        ):
+            return "invalid_fixture_record"
+
+    return None
+
+
+def _quarantine_record(
+    factory,
+    *,
+    institution_id,
+    connector_id,
+    run_id,
+    record,
+    reason_code,
+):
+    """Persist only a digest and structural metadata, never raw source data."""
+    try:
+        canonical = json.dumps(
+            record,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+            default=str,
+        )
+    except (TypeError, ValueError, RecursionError):
+        canonical = repr(type(record))
+
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    external_event_id = None
+    source_revision = None
+    safe_record = {"field_types": {}}
+
+    if isinstance(record, dict):
+
+        revision = record.get("revision")
+        if (
+            isinstance(revision, int)
+            and not isinstance(revision, bool)
+            and revision > 0
+        ):
+            source_revision = revision
+
+        for key, value in list(record.items())[:30]:
+            if isinstance(key, str):
+                safe_record["field_types"][key[:80]] = type(value).__name__
+
+    with factory.begin() as session:
+        existing = session.execute(
+            select(ConnectorQuarantineRecord).where(
+                ConnectorQuarantineRecord.institution_id == institution_id,
+                ConnectorQuarantineRecord.connector_id == connector_id,
+                ConnectorQuarantineRecord.refresh_run_id == run_id,
+                ConnectorQuarantineRecord.payload_digest == digest,
+            )
+        ).scalar_one_or_none()
+
+        if existing is None:
+            session.add(
+                ConnectorQuarantineRecord(
+                    institution_id=institution_id,
+                    connector_id=connector_id,
+                    refresh_run_id=run_id,
+                    external_event_id=external_event_id,
+                    source_revision=source_revision,
+                    reason_code=reason_code,
+                    payload_digest=digest,
+                    safe_record=safe_record,
+                    status="quarantined",
+                )
+            )
+
+        run = session.execute(
+            select(ConnectorRefreshRun)
+            .where(ConnectorRefreshRun.id == run_id)
+            .with_for_update()
+        ).scalar_one()
+
+        if run.status != "running":
+            raise ConnectorAdapterError("refresh_run_not_active")
+
+        run.records_seen += 1
+
+
 def _mark_failed(factory, run_id, failure_code):
     with factory.begin() as session:
         run = session.execute(
@@ -106,9 +262,26 @@ def _mark_failed(factory, run_id, failure_code):
         ).scalar_one_or_none()
 
         if run is not None and run.status == "running":
+            now = datetime.now(timezone.utc)
             run.status = "failed"
             run.failure_code = failure_code[:100]
-            run.completed_at = datetime.now(timezone.utc)
+            run.completed_at = now
+
+            health = session.execute(
+                select(ConnectorFeedHealth)
+                .where(
+                    ConnectorFeedHealth.institution_id == run.institution_id,
+                    ConnectorFeedHealth.connector_id == run.connector_id,
+                )
+                .with_for_update()
+            ).scalar_one_or_none()
+
+            if health is not None:
+                health.status = (
+                    "stale" if health.last_success_at is not None else "failed"
+                )
+                health.last_failure_code = failure_code[:100]
+                health.last_attempt_at = now
 
 
 def run_connector_refresh(run_id: UUID):
@@ -173,16 +346,71 @@ def run_connector_refresh(run_id: UUID):
             configuration_revision = revision.revision
             configuration_hash = revision.content_hash
 
+            now = datetime.now(timezone.utc)
+            health = session.execute(
+                select(ConnectorFeedHealth)
+                .where(
+                    ConnectorFeedHealth.institution_id == institution_id,
+                    ConnectorFeedHealth.connector_id == connector_id,
+                )
+                .with_for_update()
+            ).scalar_one_or_none()
+
+            if health is None:
+                health = ConnectorFeedHealth(
+                    institution_id=institution_id,
+                    connector_id=connector_id,
+                    status="never_synced",
+                    freshness_limit_seconds=86400,
+                    last_attempt_at=now,
+                )
+                session.add(health)
+            else:
+                health.last_attempt_at = now
+                if health.last_success_at is not None:
+                    age = (now - health.last_success_at).total_seconds()
+                    health.status = (
+                        "stale"
+                        if age > health.freshness_limit_seconds
+                        else "fresh"
+                    )
+                else:
+                    health.status = "never_synced"
+
+            health.last_failure_code = None
+            checkpoint = session.execute(
+                select(ConnectorCheckpoint).where(
+                    ConnectorCheckpoint.institution_id == institution_id,
+                    ConnectorCheckpoint.connector_id == connector_id,
+                )
+            ).scalar_one_or_none()
+            source_cursor = (
+                checkpoint.source_watermark if checkpoint is not None else None
+            )
+
         records, watermark = execute_registered_adapter(
             institution_id=institution_id,
             content=content,
             credential_binding=credential_binding,
+            cursor=source_cursor,
         )
 
+        adapter_name = content.get("adapter")
         created = 0
         updated = 0
+        quarantined = 0
+
+        field_mappings = content.get("field_mappings", {})
 
         for record in records:
+            # Apply the exact published revision's canonical-to-source mappings.
+            # Keep the original record for digest-only quarantine evidence.
+            mapped_record = dict(record) if isinstance(record, dict) else record
+            if isinstance(mapped_record, dict):
+                for canonical_field, source_field in field_mappings.items():
+                    if source_field in record:
+                        mapped_record[canonical_field] = record[source_field]
+
             # Recheck permission and the exact published configuration before
             # every write. A revoked grant or withdrawn revision stops the run.
             with factory() as session:
@@ -224,36 +452,100 @@ def run_connector_refresh(run_id: UUID):
                 if current_config is None:
                     raise ConnectorAdapterError("configuration_withdrawn")
 
-            enrollment_id = UUID(str(record["enrollment_id"]))
-            occurred_at = _parse_timestamp(record["occurred_at"])
-            provenance = record.get("provenance", {})
-            if not isinstance(provenance, dict):
-                raise ConnectorAdapterError("invalid_connector_record")
+            reason_code = _record_validation_error(mapped_record, adapter_name)
+            if reason_code is not None:
+                _quarantine_record(
+                    factory,
+                    institution_id=institution_id,
+                    connector_id=connector_id,
+                    run_id=run_id,
+                    record=record,
+                    reason_code=reason_code,
+                )
+                quarantined += 1
+                continue
+
+            if "enrollment_id" in mapped_record:
+                enrollment_id = UUID(str(mapped_record["enrollment_id"]))
+            else:
+                # Resolve the external identity within this institution and
+                # connector, then require exactly one active enrollment in
+                # the connector's program.
+                with factory() as identity_session:
+                    alias = identity_session.scalar(
+                        select(LearnerSourceAlias).where(
+                            LearnerSourceAlias.institution_id == institution_id,
+                            LearnerSourceAlias.connector_key == connector_key,
+                            LearnerSourceAlias.external_entity_key
+                            == mapped_record["external_student_id"],
+                        )
+                    )
+
+                    matching_enrollments = []
+                    if alias is not None:
+                        matching_enrollments = identity_session.scalars(
+                            select(Enrollment.id).where(
+                                Enrollment.institution_id == institution_id,
+                                Enrollment.learner_id == alias.learner_id,
+                                Enrollment.program_id == program_id,
+                                Enrollment.status == "active",
+                            )
+                        ).all()
+
+                if not matching_enrollments:
+                    identity_error = "identity_not_found"
+                elif len(matching_enrollments) > 1:
+                    identity_error = "identity_ambiguous"
+                else:
+                    identity_error = None
+
+                if identity_error is not None:
+                    _quarantine_record(
+                        factory,
+                        institution_id=institution_id,
+                        connector_id=connector_id,
+                        run_id=run_id,
+                        record=record,
+                        reason_code=identity_error,
+                    )
+                    quarantined += 1
+                    if identity_error == "identity_ambiguous":
+                        # Stop the feed: do not advance its checkpoint past an
+                        # event whose learner identity cannot be resolved.
+                        raise ConnectorAdapterError("identity_ambiguous")
+                    continue
+
+                enrollment_id = matching_enrollments[0]
+
+            occurred_at = _parse_timestamp(mapped_record["occurred_at"])
+            provenance = mapped_record.get("provenance", {})
 
             # This service owns its transaction; use a fresh session for each
             # event so a partially completed batch remains safely revisioned.
             with factory() as event_session:
-                ingest_learning_event(
+                _, event_created = ingest_learning_event(
                     event_session,
                     institution_id=institution_id,
                     program_id=program_id,
                     connector_id=connector_id,
                     enrollment_id=enrollment_id,
-                    external_event_id=record["external_event_id"],
-                    revision=record["revision"],
-                    kind=record["kind"],
+                    external_event_id=mapped_record["external_event_id"],
+                    revision=mapped_record["revision"],
+                    kind=mapped_record["kind"],
                     occurred_at=occurred_at,
                     provenance={
                         **provenance,
                         "connector_key": connector_key,
                         "configuration_revision": configuration_revision,
                     },
+                    return_status=True,
                 )
 
-            if record["revision"] == 1:
-                created += 1
-            else:
-                updated += 1
+            if event_created:
+                if mapped_record["revision"] == 1:
+                    created += 1
+                else:
+                    updated += 1
 
             with factory.begin() as session:
                 run = session.execute(
@@ -266,8 +558,13 @@ def run_connector_refresh(run_id: UUID):
                     raise ConnectorAdapterError("refresh_run_not_active")
 
                 run.records_seen += 1
-                run.records_created += int(record["revision"] == 1)
-                run.records_updated += int(record["revision"] > 1)
+                run.records_created += int(
+                    event_created and mapped_record["revision"] == 1
+                )
+                run.records_updated += int(
+                    event_created and mapped_record["revision"] > 1
+                )
+
 
         with factory.begin() as session:
             run = session.execute(
@@ -279,10 +576,55 @@ def run_connector_refresh(run_id: UUID):
             if run.status != "running":
                 raise ConnectorAdapterError("refresh_run_not_active")
 
+            now = datetime.now(timezone.utc)
             run.source_watermark = watermark
             run.status = "succeeded"
             run.failure_code = None
-            run.completed_at = datetime.now(timezone.utc)
+            run.completed_at = now
+
+            checkpoint = session.execute(
+                select(ConnectorCheckpoint)
+                .where(
+                    ConnectorCheckpoint.institution_id == run.institution_id,
+                    ConnectorCheckpoint.connector_id == run.connector_id,
+                )
+                .with_for_update()
+            ).scalar_one_or_none()
+
+            if checkpoint is None:
+                checkpoint = ConnectorCheckpoint(
+                    institution_id=run.institution_id,
+                    connector_id=run.connector_id,
+                )
+                session.add(checkpoint)
+
+            checkpoint.source_watermark = watermark
+            checkpoint.last_successful_run_id = run.id
+            checkpoint.configuration_id = configuration_id
+            checkpoint.configuration_revision = configuration_revision
+            checkpoint.program_id = program_id
+            checkpoint.updated_at = now
+
+            health = session.execute(
+                select(ConnectorFeedHealth)
+                .where(
+                    ConnectorFeedHealth.institution_id == run.institution_id,
+                    ConnectorFeedHealth.connector_id == run.connector_id,
+                )
+                .with_for_update()
+            ).scalar_one_or_none()
+
+            if health is None:
+                health = ConnectorFeedHealth(
+                    institution_id=run.institution_id,
+                    connector_id=run.connector_id,
+                )
+                session.add(health)
+
+            health.status = "fresh"
+            health.last_attempt_at = now
+            health.last_success_at = now
+            health.last_failure_code = None
 
         return {
             "id": str(run_id),
@@ -290,6 +632,7 @@ def run_connector_refresh(run_id: UUID):
             "records_seen": len(records),
             "records_created": created,
             "records_updated": updated,
+            "records_quarantined": quarantined,
         }
 
     except PermissionError:

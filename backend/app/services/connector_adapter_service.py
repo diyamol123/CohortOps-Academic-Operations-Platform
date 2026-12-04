@@ -94,24 +94,36 @@ def _validate_endpoint(endpoint: str):
     return endpoint
 
 
-def _json_feed_adapter(content: dict, credential: str | None):
+def _json_feed_adapter(
+    content: dict, credential: str | None, cursor: str | None = None
+):
     endpoint = content.get("endpoint")
     if not isinstance(endpoint, str):
         raise ConnectorAdapterError("connector_endpoint_missing")
 
+    params = None
+    if cursor is not None:
+        cursor_parameter = content.get("cursor_parameter")
+        if (
+            not isinstance(cursor_parameter, str)
+            or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,63}", cursor_parameter)
+        ):
+            raise ConnectorAdapterError("connector_cursor_strategy_missing")
+        params = {cursor_parameter: cursor}
     endpoint = _validate_endpoint(endpoint)
-
     headers = {"Accept": "application/json"}
     if credential:
         headers["Authorization"] = f"Bearer {credential}"
-
     try:
         with httpx.Client(
             timeout=httpx.Timeout(15.0, connect=5.0),
             follow_redirects=False,
             trust_env=False,
         ) as client:
-            response = client.get(endpoint, headers=headers)
+            if params is None:
+                response = client.get(endpoint, headers=headers)
+            else:
+                response = client.get(endpoint, headers=headers, params=params)
             response.raise_for_status()
             if len(response.content) > 5_000_000:
                 raise ConnectorAdapterError("connector_response_too_large")
@@ -135,39 +147,50 @@ def _json_feed_adapter(content: dict, credential: str | None):
     ):
         raise ConnectorAdapterError("invalid_connector_watermark")
 
-    validated = []
-    required = {
-        "enrollment_id",
-        "external_event_id",
-        "revision",
-        "kind",
-        "occurred_at",
-    }
+    # Individual records are validated by the worker so malformed records
+    # can be quarantined without discarding valid records in the same batch.
+    return records, watermark
 
-    for record in records:
-        if not isinstance(record, dict) or not required.issubset(record):
-            raise ConnectorAdapterError("invalid_connector_record")
 
-        if not isinstance(record["external_event_id"], str):
-            raise ConnectorAdapterError("invalid_connector_record")
+def _fixture_adapter(
+    content: dict, credential: str | None, cursor: str | None = None
+):
+    """Return explicitly declared synthetic records without network access."""
+    if credential is not None:
+        raise ConnectorAdapterError("fixture_credentials_not_supported")
 
-        if not isinstance(record["kind"], str):
-            raise ConnectorAdapterError("invalid_connector_record")
+    if content.get("synthetic_fixture") is not True:
+        raise ConnectorAdapterError("synthetic_fixture_required")
 
-        if not isinstance(record["revision"], int) or record["revision"] < 1:
-            raise ConnectorAdapterError("invalid_connector_record")
+    batch = content
+    if cursor is not None:
+        batches = content.get("cursor_batches")
+        if not isinstance(batches, dict) or cursor not in batches:
+            raise ConnectorAdapterError("fixture_cursor_batch_missing")
+        batch = batches[cursor]
+        if not isinstance(batch, dict):
+            raise ConnectorAdapterError("invalid_fixture_cursor_batch")
 
-        provenance = record.get("provenance", {})
-        if not isinstance(provenance, dict):
-            raise ConnectorAdapterError("invalid_connector_record")
+    records = batch.get("records")
+    watermark = batch.get("watermark")
 
-        validated.append(record)
+    if not isinstance(records, list) or len(records) > 5000:
+        raise ConnectorAdapterError("invalid_fixture_records")
 
-    return validated, watermark
+    if watermark is not None and (
+        not isinstance(watermark, str) or len(watermark) > 500
+    ):
+        raise ConnectorAdapterError("invalid_fixture_watermark")
+
+    # Keep the explicit synthetic-fixture declaration and credential
+    # restrictions above. Validate individual records in the worker so
+    # malformed fixture records can be quarantined independently.
+    return records, watermark
 
 
 ADAPTER_REGISTRY = {
     "json_feed": _json_feed_adapter,
+    "fixture": _fixture_adapter,
 }
 
 
@@ -176,6 +199,7 @@ def execute_registered_adapter(
     institution_id: UUID,
     content: dict,
     credential_binding: str | None,
+    cursor: str | None = None,
 ):
     """Execute only an explicitly registered adapter."""
     if not isinstance(content, dict):
@@ -183,13 +207,21 @@ def execute_registered_adapter(
 
     adapter_name = content.get("adapter")
     adapter = ADAPTER_REGISTRY.get(adapter_name)
+    if adapter_name == "json_feed" and os.getenv(
+        "COHORTOPS_LIVE_CONNECTORS_ENABLED", "false"
+    ).strip().lower() not in {"1", "true", "yes"}:
+        raise ConnectorAdapterError("live_connector_execution_disabled")
 
     if adapter is None:
         raise ConnectorAdapterError("unsupported_connector_adapter")
 
-    credential = resolve_secret_reference(
-        credential_binding,
-        institution_id,
+    if adapter_name == "fixture" and credential_binding is not None:
+        raise ConnectorAdapterError("fixture_credentials_not_supported")
+
+    credential = (
+        None
+        if adapter_name == "fixture"
+        else resolve_secret_reference(credential_binding, institution_id)
     )
 
-    return adapter(content, credential)
+    return adapter(content, credential, cursor)

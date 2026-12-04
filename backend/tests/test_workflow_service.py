@@ -302,3 +302,73 @@ def test_all_five_routes_reach_explanation_and_audit():
         assert audit is not None
         assert audit["node_trace"] == context.node_trace
         assert len(context.agent_outputs) == 5
+
+
+def test_default_policy_is_used_and_policy_audit_fields_are_empty():
+    case = StudentCaseInput(
+        case_id="POLICY-DEFAULT-001",
+        attendance_rate=80,
+        missed_submissions=0,
+        engagement_status="active",
+        days_since_last_activity=2,
+        unresolved_support_tickets=0,
+    )
+
+    context = run_student_support_workflow(case)
+    audit = get_audit_record(context.audit_reference)
+
+    attendance = next(
+        output for output in context.agent_outputs
+        if output.agent_name == "Attendance Agent"
+    )
+
+    assert attendance.output_data["high_threshold"] == 75
+    assert attendance.output_data["moderate_threshold"] == 85
+    assert audit["policy_configuration_id"] is None
+    assert audit["policy_configuration_revision"] is None
+    assert audit["policy_configuration_hash"] is None
+
+
+def test_supplied_policy_changes_thresholds_and_is_recorded_in_audit():
+    from uuid import uuid4
+    from backend.app.services.policy_service import DEFAULT_POLICY
+
+    policy = {
+        **DEFAULT_POLICY,
+        "attendance": {
+            "high_below": 60,
+            "moderate_below": 70,
+        },
+    }
+    configuration_id = str(uuid4())
+    configuration_revision = 3
+    configuration_hash = "a" * 64
+
+    case = StudentCaseInput(
+        case_id="POLICY-CUSTOM-001",
+        attendance_rate=80,
+        missed_submissions=0,
+        engagement_status="active",
+        days_since_last_activity=2,
+        unresolved_support_tickets=0,
+    )
+
+    context = run_student_support_workflow(
+        case,
+        support_policy=policy,
+        policy_configuration_id=configuration_id,
+        policy_configuration_revision=configuration_revision,
+        policy_configuration_hash=configuration_hash,
+    )
+    audit = get_audit_record(context.audit_reference)
+
+    attendance = next(
+        output for output in context.agent_outputs
+        if output.agent_name == "Attendance Agent"
+    )
+
+    assert attendance.output_data["high_threshold"] == 60
+    assert attendance.output_data["moderate_threshold"] == 70
+    assert audit["policy_configuration_id"] == configuration_id
+    assert audit["policy_configuration_revision"] == configuration_revision
+    assert audit["policy_configuration_hash"] == configuration_hash

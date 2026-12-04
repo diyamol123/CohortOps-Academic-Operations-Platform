@@ -40,6 +40,10 @@ class StudentSupportGraphState(TypedDict):
     model_configuration_id: str | None
     model_configuration_revision: int | None
     model_configuration_hash: str | None
+    support_policy: dict | None
+    policy_configuration_id: str | None
+    policy_configuration_revision: int | None
+    policy_configuration_hash: str | None
 
 def _with_trace(
     state: StudentSupportGraphState,
@@ -77,7 +81,11 @@ def attendance_node(state: StudentSupportGraphState) -> dict:
     context = state["context"]
     if context.validated_case is None:
         raise ValueError("Case Intake must run before Attendance.")
-    output = evaluate_attendance(context.validated_case)
+    policy = state.get('support_policy')
+    output = evaluate_attendance(
+        context.validated_case,
+        policy.get('attendance') if policy else None,
+    )
     updated = context.model_copy(
         update={
             "attendance_flag": output.flag,
@@ -92,7 +100,11 @@ def engagement_node(state: StudentSupportGraphState) -> dict:
     context = state["context"]
     if context.validated_case is None:
         raise ValueError("Case Intake must run before Engagement.")
-    output = evaluate_engagement(context.validated_case)
+    policy = state.get('support_policy')
+    output = evaluate_engagement(
+        context.validated_case,
+        policy.get('engagement') if policy else None,
+    )
     updated = context.model_copy(
         update={
             "engagement_flag": output.flag,
@@ -107,7 +119,11 @@ def support_load_node(state: StudentSupportGraphState) -> dict:
     context = state["context"]
     if context.validated_case is None:
         raise ValueError("Case Intake must run before Support Load.")
-    output = evaluate_support_load(context.validated_case)
+    policy = state.get('support_policy')
+    output = evaluate_support_load(
+        context.validated_case,
+        policy.get('support_load') if policy else None,
+    )
     updated = context.model_copy(
         update={
             "support_load_flag": output.flag,
@@ -135,6 +151,7 @@ def decision_node(state: StudentSupportGraphState) -> dict:
         support_output=support,
         inconsistencies=engagement.output_data.get("inconsistencies", []),
         intake_output=intake,
+        policy=(state.get('support_policy') or {}).get('decision'),
     )
 
     decision_output = AgentOutput(
@@ -368,6 +385,9 @@ def audit_node(state: StudentSupportGraphState) -> dict:
         model_configuration_id=state.get("model_configuration_id"),
         model_configuration_revision=state.get("model_configuration_revision"),
         model_configuration_hash=state.get("model_configuration_hash"),
+        policy_configuration_id=state.get("policy_configuration_id"),
+        policy_configuration_revision=state.get("policy_configuration_revision"),
+        policy_configuration_hash=state.get("policy_configuration_hash"),
     )
 
     completed = context.model_copy(

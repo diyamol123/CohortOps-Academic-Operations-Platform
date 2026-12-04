@@ -2,7 +2,7 @@
 
 import base64
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
@@ -16,6 +16,12 @@ from backend.app.models.interventions import Intervention, OutcomeObservation
 from backend.app.models.proposals import ProposalApproval, ProposalApprovalTarget
 from backend.app.models.findings import FindingRevision, FindingMembership
 from backend.app.models.access import AccessGrant, UserIdentity
+
+from backend.app.models.p2_monitoring import (
+    ConnectorCheckpoint,
+    ConnectorFeedHealth,
+    ConnectorQuarantineRecord,
+)
 from backend.app.models.academic import Institution, Program, Cohort
 from backend.app.services.idempotency_service import (
     IdempotencyConflict,
@@ -2775,3 +2781,153 @@ def preview_access_grant_api(
         raise HTTPException(404, "Resource not found.")
     except AccessValidationError as error:
         raise HTTPException(422, str(error))
+
+
+@router.get("/connector-monitoring/health")
+def list_connector_feed_health_api(
+    institution_id: UUID,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    """List institution-scoped connector freshness metadata."""
+    access = _access(session, principal, institution_id)
+    if not scope_allows(
+        access,
+        institution_id=institution_id,
+        required_roles={"technical_operator"},
+    ):
+        raise HTTPException(404, "Resource not found.")
+
+    rows = session.execute(
+        select(ConnectorFeedHealth)
+        .where(ConnectorFeedHealth.institution_id == institution_id)
+        .order_by(ConnectorFeedHealth.updated_at.desc())
+        .limit(100)
+    ).scalars().all()
+
+    now = datetime.now(timezone.utc)
+
+    def effective_feed_status(row):
+        if row.status == "failed":
+            return "failed"
+        if row.last_success_at is None:
+            return "never_synced"
+
+        last_success = row.last_success_at
+        if last_success.tzinfo is None:
+            last_success = last_success.replace(tzinfo=timezone.utc)
+
+        age_seconds = (now - last_success).total_seconds()
+        if age_seconds > row.freshness_limit_seconds:
+            return "stale"
+        return "fresh"
+
+    return {
+        "items": [
+            {
+                "connector_id": str(row.connector_id),
+                "status": effective_feed_status(row),
+                "freshness_limit_seconds": row.freshness_limit_seconds,
+                "last_attempt_at": (
+                    row.last_attempt_at.isoformat()
+                    if row.last_attempt_at else None
+                ),
+                "last_success_at": (
+                    row.last_success_at.isoformat()
+                    if row.last_success_at else None
+                ),
+                "last_failure_code": row.last_failure_code,
+                "updated_at": row.updated_at.isoformat(),
+            }
+            for row in rows
+        ],
+        "count": len(rows),
+    }
+
+
+@router.get("/connector-monitoring/checkpoints")
+def list_connector_checkpoints_api(
+    institution_id: UUID,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    """List checkpoint metadata without exposing opaque source watermarks."""
+    access = _access(session, principal, institution_id)
+    if not scope_allows(
+        access,
+        institution_id=institution_id,
+        required_roles={"technical_operator"},
+    ):
+        raise HTTPException(404, "Resource not found.")
+
+    rows = session.execute(
+        select(ConnectorCheckpoint)
+        .where(ConnectorCheckpoint.institution_id == institution_id)
+        .order_by(ConnectorCheckpoint.updated_at.desc())
+        .limit(100)
+    ).scalars().all()
+
+    return {
+        "items": [
+            {
+                "connector_id": str(row.connector_id),
+                "has_source_watermark": bool(row.source_watermark),
+                "last_successful_run_id": (
+                    str(row.last_successful_run_id)
+                    if row.last_successful_run_id else None
+                ),
+                "configuration_id": (
+                    str(row.configuration_id)
+                    if row.configuration_id else None
+                ),
+                "configuration_revision": row.configuration_revision,
+                "program_id": str(row.program_id) if row.program_id else None,
+                "updated_at": row.updated_at.isoformat(),
+            }
+            for row in rows
+        ],
+        "count": len(rows),
+    }
+
+
+@router.get("/connector-monitoring/quarantine")
+def list_connector_quarantine_api(
+    institution_id: UUID,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    """List safe quarantine metadata; never return source payloads or event IDs."""
+    access = _access(session, principal, institution_id)
+    if not scope_allows(
+        access,
+        institution_id=institution_id,
+        required_roles={"technical_operator"},
+    ):
+        raise HTTPException(404, "Resource not found.")
+
+    rows = session.execute(
+        select(ConnectorQuarantineRecord)
+        .where(ConnectorQuarantineRecord.institution_id == institution_id)
+        .order_by(ConnectorQuarantineRecord.created_at.desc())
+        .limit(100)
+    ).scalars().all()
+
+    return {
+        "items": [
+            {
+                "id": str(row.id),
+                "connector_id": str(row.connector_id),
+                "refresh_run_id": str(row.refresh_run_id),
+                "source_revision": row.source_revision,
+                "reason_code": row.reason_code,
+                "payload_digest": row.payload_digest,
+                "status": row.status,
+                "replayed_at": (
+                    row.replayed_at.isoformat() if row.replayed_at else None
+                ),
+                "created_at": row.created_at.isoformat(),
+            }
+            for row in rows
+        ],
+        "count": len(rows),
+    }

@@ -17,6 +17,11 @@ from backend.app.models.configuration import (
     ConfigurationEvent,
 )
 from backend.app.services.scope_service import resolve_effective_access
+from backend.app.services.policy_service import (
+    DEFAULT_POLICY,
+    resolve_published_support_policy,
+)
+
 from backend.app.services.configuration_service import (
     create_configuration,
     update_draft,
@@ -316,6 +321,89 @@ def test_successful_connector_test_can_be_published(
 
 
 
+def test_mapping_change_after_test_requires_retesting_before_publish(
+    configuration_context, monkeypatch
+):
+    context = configuration_context
+    adapter_calls = []
+
+    def fake_adapter(*, institution_id, content, credential_binding):
+        adapter_calls.append(content["field_mappings"].copy())
+        return [], "mapping-test-watermark"
+
+    monkeypatch.setattr(
+        "backend.app.services.configuration_service.execute_registered_adapter",
+        fake_adapter,
+    )
+
+    with context["factory"]() as session:
+        config, revision = create_configuration(
+            session,
+            access=_access(session, context),
+            actor_id=context["admin"],
+            institution_id=context["institution"],
+            program_id=context["program"],
+            kind="connector",
+            content={
+                "adapter": "json_feed",
+                "connector_key": "mapping-change-regression",
+                "field_mappings": {"external_student_id": "student_id"},
+            },
+        )
+        session.commit()
+        configuration_id = config.id
+        first_revision = revision.revision
+
+    # Test the original mapping successfully.
+    with context["factory"]() as session:
+        tested = run_configuration_test(
+            session,
+            access=_access(session, context),
+            actor_id=context["admin"],
+            configuration_id=configuration_id,
+            expected_revision=first_revision,
+        )
+        session.commit()
+        assert tested.status == "tested"
+        assert tested.test_result["passed"] is True
+
+    # Change the mapping, which creates a new, untested revision.
+    with context["factory"]() as session:
+        config, changed = update_draft(
+            session,
+            access=_access(session, context),
+            actor_id=context["admin"],
+            configuration_id=configuration_id,
+            expected_revision=first_revision,
+            content={
+                "adapter": "json_feed",
+                "connector_key": "mapping-change-regression",
+                "field_mappings": {"external_student_id": "different_student_id"},
+            },
+        )
+        session.commit()
+        changed_revision = changed.revision
+        assert changed_revision == first_revision + 1
+        assert changed.status == "draft"
+        assert config.current_revision == changed_revision
+
+    # The old test result must not authorize publication of the changed mapping.
+    with context["factory"]() as session:
+        with pytest.raises(ValueError, match="exact current revision must pass testing"):
+            publish_configuration(
+                session,
+                access=_access(session, context),
+                actor_id=context["admin"],
+                configuration_id=configuration_id,
+                expected_revision=changed_revision,
+            )
+        session.rollback()
+
+    assert adapter_calls == [
+        {"external_student_id": "student_id"}
+    ]
+
+
 def test_concurrent_publication_allows_only_one_winner(configuration_context):
     """Two concurrent publishers cannot publish the same revision twice."""
     context = configuration_context
@@ -379,3 +467,191 @@ def test_concurrent_publication_allows_only_one_winner(configuration_context):
         ).all()
 
         assert len(publication_events) == 1
+
+
+def test_valid_support_policy_can_be_tested_and_published(configuration_context):
+    from copy import deepcopy
+    from backend.app.services.policy_service import DEFAULT_POLICY
+
+    context = configuration_context
+
+    with context["factory"]() as session:
+        config, revision = create_configuration(
+            session,
+            access=_access(session, context),
+            actor_id=context["admin"],
+            institution_id=context["institution"],
+            program_id=context["program"],
+            kind="policy",
+            content=deepcopy(DEFAULT_POLICY),
+        )
+        session.commit()
+        configuration_id = config.id
+        revision_number = revision.revision
+
+    with context["factory"]() as session:
+        tested = run_configuration_test(
+            session,
+            access=_access(session, context),
+            actor_id=context["admin"],
+            configuration_id=configuration_id,
+            expected_revision=revision_number,
+        )
+        session.commit()
+
+        assert tested.status == "tested"
+        assert tested.test_result["passed"] is True
+        assert "support_policy_schema" in tested.test_result["diagnostics"]["checks"]
+
+    with context["factory"]() as session:
+        config, published = publish_configuration(
+            session,
+            access=_access(session, context),
+            actor_id=context["admin"],
+            configuration_id=configuration_id,
+            expected_revision=revision_number,
+        )
+        session.commit()
+
+        assert published.status == "published"
+        assert config.published_revision == revision_number
+
+
+def test_invalid_support_policy_cannot_be_published(configuration_context):
+    from copy import deepcopy
+    from backend.app.services.policy_service import DEFAULT_POLICY
+
+    context = configuration_context
+    invalid_policy = deepcopy(DEFAULT_POLICY)
+    invalid_policy["attendance"]["high_below"] = 90
+
+    with context["factory"]() as session:
+        config, revision = create_configuration(
+            session,
+            access=_access(session, context),
+            actor_id=context["admin"],
+            institution_id=context["institution"],
+            program_id=context["program"],
+            kind="policy",
+            content=invalid_policy,
+        )
+        session.commit()
+        configuration_id = config.id
+        revision_number = revision.revision
+
+    with context["factory"]() as session:
+        tested = run_configuration_test(
+            session,
+            access=_access(session, context),
+            actor_id=context["admin"],
+            configuration_id=configuration_id,
+            expected_revision=revision_number,
+        )
+        session.commit()
+
+        assert tested.status == "draft"
+        assert tested.test_result["passed"] is False
+
+    with context["factory"]() as session:
+        with pytest.raises(ValueError, match="exact current revision must pass testing"):
+            publish_configuration(
+                session,
+                access=_access(session, context),
+                actor_id=context["admin"],
+                configuration_id=configuration_id,
+                expected_revision=revision_number,
+            )
+        session.rollback()
+
+
+def test_policy_resolver_returns_none_when_no_policy_is_published(
+    configuration_context,
+):
+    context = configuration_context
+
+    with context["factory"]() as session:
+        result = resolve_published_support_policy(
+            session,
+            institution_id=context["institution"],
+            program_id=context["program"],
+        )
+
+    assert result is None
+
+
+def test_policy_resolver_checks_scope_and_content_hash(configuration_context):
+    from copy import deepcopy
+
+    context = configuration_context
+
+    with context["factory"]() as session:
+        config, revision = create_configuration(
+            session,
+            access=_access(session, context),
+            actor_id=context["admin"],
+            institution_id=context["institution"],
+            program_id=context["program"],
+            kind="policy",
+            content=deepcopy(DEFAULT_POLICY),
+        )
+        session.commit()
+        configuration_id = config.id
+        revision_number = revision.revision
+
+    with context["factory"]() as session:
+        tested = run_configuration_test(
+            session,
+            access=_access(session, context),
+            actor_id=context["admin"],
+            configuration_id=configuration_id,
+            expected_revision=revision_number,
+        )
+        session.commit()
+        assert tested.test_result["passed"] is True
+
+    with context["factory"]() as session:
+        publish_configuration(
+            session,
+            access=_access(session, context),
+            actor_id=context["admin"],
+            configuration_id=configuration_id,
+            expected_revision=revision_number,
+        )
+        session.commit()
+
+    with context["factory"]() as session:
+        result = resolve_published_support_policy(
+            session,
+            institution_id=context["institution"],
+            program_id=context["program"],
+        )
+        assert result["configuration_id"] == str(configuration_id)
+        assert result["revision"] == revision_number
+        assert result["policy"] == DEFAULT_POLICY
+        assert len(result["content_hash"]) == 64
+
+        wrong_scope = resolve_published_support_policy(
+            session,
+            institution_id=context["institution"],
+            program_id=uuid4(),
+        )
+        assert wrong_scope is None
+
+    with context["factory"].begin() as session:
+        stored_revision = session.scalar(
+            select(ConfigurationRevision).where(
+                ConfigurationRevision.configuration_id == configuration_id,
+                ConfigurationRevision.revision == revision_number,
+            )
+        )
+        corrupted_content = deepcopy(stored_revision.content)
+        corrupted_content["attendance"]["high_below"] = 70
+        stored_revision.content = corrupted_content
+
+    with context["factory"]() as session:
+        with pytest.raises(ValueError, match="content hash mismatch"):
+            resolve_published_support_policy(
+                session,
+                institution_id=context["institution"],
+                program_id=context["program"],
+            )

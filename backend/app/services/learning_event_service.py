@@ -42,7 +42,8 @@ def ingest_learning_event(
     kind: str,
     occurred_at: datetime,
     provenance: dict,
-) -> LearningEventRevision:
+    return_status: bool = False,
+) -> LearningEventRevision | tuple[LearningEventRevision, bool]:
     """
     Insert the next revision of a source event.
 
@@ -152,6 +153,47 @@ def ingest_learning_event(
 
         expected_revision = (event.latest_revision or 0) + 1
 
+        # Return an existing revision for an identical source replay.
+        if revision <= (event.latest_revision or 0):
+            existing_revision = session.execute(
+                select(LearningEventRevision).where(
+                    LearningEventRevision.institution_id == institution_id,
+                    LearningEventRevision.learning_event_id == event.id,
+                    LearningEventRevision.revision == revision,
+                )
+            ).scalar_one_or_none()
+
+            ignored_metadata = {
+                "connector_key",
+                "configuration_revision",
+            }
+            incoming_source = {
+                key: value
+                for key, value in provenance.items()
+                if key not in ignored_metadata
+            }
+            stored_source = {
+                key: value
+                for key, value in (existing_revision.provenance or {}).items()
+                if key not in ignored_metadata
+            } if existing_revision is not None else {}
+
+            if (
+                existing_revision is not None
+                and existing_revision.kind == kind
+                and existing_revision.occurred_at.astimezone(timezone.utc)
+                    == occurred_at.astimezone(timezone.utc)
+                and stored_source == incoming_source
+            ):
+                if return_status:
+                    return existing_revision, False
+                return existing_revision
+
+            raise LearningEventRevisionConflict(
+                expected=expected_revision,
+                received=revision,
+            )
+
         if revision != expected_revision:
             raise LearningEventRevisionConflict(
                 expected=expected_revision,
@@ -174,4 +216,6 @@ def ingest_learning_event(
         # Force constraint checks before leaving the transaction.
         session.flush()
 
+    if return_status:
+        return revision_record, True
     return revision_record

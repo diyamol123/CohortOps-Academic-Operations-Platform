@@ -16,6 +16,7 @@ def make_decision(
     support_output: AgentOutput,
     inconsistencies: list[str] | None = None,
     intake_output: AgentOutput | None = None,
+    policy: dict | None = None,
 ) -> FinalRecommendation:
     """Combine specialist outputs into a transparent support recommendation."""
 
@@ -78,12 +79,20 @@ def make_decision(
             agent_output_refs=output_refs,
         )
 
-    # Rule 3: the specific Product Bible priority combination.
+    # Rule 3: the configured priority combination.
+    priority_attendance_below = (
+        policy["priority_attendance_below"]
+        if policy is not None else 75
+    )
+    priority_missed_submissions_at_least = (
+        policy["priority_missed_submissions_at_least"]
+        if policy is not None else 2
+    )
     priority_combination = (
         validated_case.attendance_rate is not None
-        and validated_case.attendance_rate < 75
+        and validated_case.attendance_rate < priority_attendance_below
         and validated_case.missed_submissions is not None
-        and validated_case.missed_submissions >= 2
+        and validated_case.missed_submissions >= priority_missed_submissions_at_least
     )
 
     total_score = min(sum(output.score for output in outputs), 100)
@@ -103,8 +112,10 @@ def make_decision(
             priority_score=total_score,
             priority_band="HIGH",
             reasons=[
-                "Attendance is below the configured 75% demo threshold.",
-                "The case has at least two missed submissions.",
+                                f"Attendance is below the configured "
+                f"{priority_attendance_below}% threshold.",
+                f"The case has at least "
+                f"{priority_missed_submissions_at_least} missed submissions.",
                 "Both indicators together trigger the priority outreach rule.",
             ],
             triggered_rules=["RULE-03-LOW-ATTENDANCE-AND-MISSED-WORK"],

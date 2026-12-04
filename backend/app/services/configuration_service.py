@@ -17,6 +17,7 @@ from backend.app.models.configuration import (
     ConfigurationEvent,
 )
 from backend.app.services.scope_service import scope_allows
+from backend.app.services.policy_service import validate_support_policy
 from backend.app.services.connector_adapter_service import ConnectorAdapterError, execute_registered_adapter
 
 
@@ -81,6 +82,39 @@ def _validate_content(value):
             _validate_content(child)
 
 
+def _validate_connector_mappings(content):
+    """Validate canonical event fields mapped to source field names."""
+    mappings = content.get("field_mappings", {})
+    if not isinstance(mappings, dict):
+        raise ValueError("Connector field_mappings must be an object.")
+
+    allowed_targets = {
+        "enrollment_id",
+        "external_student_id",
+        "external_event_id",
+        "revision",
+        "kind",
+        "occurred_at",
+        "provenance",
+    }
+
+    for target, source in mappings.items():
+        if target not in allowed_targets:
+            raise ValueError("Connector mapping contains an unsupported target field.")
+        if (
+            not isinstance(source, str)
+            or not source
+            or len(source) > 100
+            or not source.replace("_", "").isalnum()
+        ):
+            raise ValueError("Connector mapping source fields must be simple field names.")
+
+    if "enrollment_id" in mappings and "external_student_id" in mappings:
+        raise ValueError(
+            "Map either enrollment_id or external_student_id, not both."
+        )
+
+
 def _content_hash(content):
     encoded = json.dumps(
         content, sort_keys=True, separators=(",", ":"), ensure_ascii=False
@@ -125,6 +159,11 @@ def create_configuration(
     if kind not in {"model", "connector", "policy", "outreach"}:
         raise ValueError("Unsupported configuration type.")
 
+    if kind == "connector":
+        if not isinstance(content, dict):
+            raise ValueError("Connector configuration content must be an object.")
+        _validate_connector_mappings(content)
+
     _validate_credential_binding(credential_binding, institution_id)
 
     config = Configuration(
@@ -162,6 +201,12 @@ def update_draft(
     _validate_content(content)
     config = _locked_configuration(session, configuration_id)
     _check_access(access, config.institution_id, config.program_id)
+
+    if config.kind == "connector":
+        if not isinstance(content, dict):
+            raise ValueError("Connector configuration content must be an object.")
+        _validate_connector_mappings(content)
+
     _validate_credential_binding(credential_binding, config.institution_id)
 
     if config.current_revision != expected_revision:
@@ -244,33 +289,47 @@ def test_configuration(
         if not isinstance(revision.content, dict):
             raise ValueError("Configuration content must be a JSON object.")
 
-        if config.kind != "connector":
-            raise ConnectorAdapterError("configuration_test_not_supported")
-
         content = revision.content
-        if not (
-            isinstance(content.get("connector_key"), str)
-            or isinstance(content.get("connector_id"), str)
-        ):
-            raise ValueError("Connector key or connector ID is required.")
 
-        records, watermark = execute_registered_adapter(
-            institution_id=config.institution_id,
-            content=content,
-            credential_binding=revision.credential_binding,
-        )
+        if config.kind == "policy":
+            validate_support_policy(content)
+            checks.append("support_policy_schema")
+            passed = True
+            diagnostics = {
+                "checks": checks,
+                "message": "Support policy validation passed.",
+                "adapter": "policy",
+            }
 
-        checks.append("registered_adapter")
-        checks.append("connector_source_test")
-        passed = True
+        elif config.kind == "connector":
+            _validate_connector_mappings(content)
+            checks.append("connector_field_mappings")
 
-        diagnostics = {
-            "checks": checks,
-            "message": "Connector source test passed.",
-            "adapter": content.get("adapter"),
-            "records_available": len(records),
-            "watermark_available": watermark is not None,
-        }
+            if not (
+                isinstance(content.get("connector_key"), str)
+                or isinstance(content.get("connector_id"), str)
+            ):
+                raise ValueError("Connector key or connector ID is required.")
+
+            records, watermark = execute_registered_adapter(
+                institution_id=config.institution_id,
+                content=content,
+                credential_binding=revision.credential_binding,
+            )
+
+            checks.append("registered_adapter")
+            checks.append("connector_source_test")
+            passed = True
+            diagnostics = {
+                "checks": checks,
+                "message": "Connector source test passed.",
+                "adapter": content.get("adapter"),
+                "records_available": len(records),
+                "watermark_available": watermark is not None,
+            }
+
+        else:
+            raise ConnectorAdapterError("configuration_test_not_supported")
 
     except (ValueError, ConnectorAdapterError) as exc:
         diagnostics = {

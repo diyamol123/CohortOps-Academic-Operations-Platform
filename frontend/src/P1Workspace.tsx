@@ -1,8 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { getFreshAccessToken, initializeKeycloak, keycloak, logoutKeycloak } from './keycloak'
 import './P1Workspace.css'
+import P2Monitoring from './P2Monitoring'
 
-type Tab = 'operations' | 'learners' | 'findings' | 'cases' | 'outcomes'
+type Tab = 'operations' | 'learners' | 'findings' | 'cases' | 'outcomes' | 'monitoring'
 type Data = Record<string, unknown>
 type ScopeCohort = { id: string; name: string; academic_year: string }
 type ScopeProgram = { id: string; name: string; cohorts: ScopeCohort[] }
@@ -14,6 +15,7 @@ const tabs: { id: Tab; label: string }[] = [
   { id: 'findings', label: 'Findings' },
   { id: 'cases', label: 'Cases' },
   { id: 'outcomes', label: 'Outcomes' },
+  { id: 'monitoring', label: 'P2 Monitoring' },
 ]
 
 function show(value: unknown): string {
@@ -127,12 +129,17 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
     setError('')
     setNotice('')
     try {
+      if (selectedTab === 'monitoring') {
+        setData(null)
+        return
+      }
       const paths: Record<Tab, string> = {
         operations: `/operations/summary${filters()}`,
         learners: `/learners${filters()}`,
         findings: `/findings${filters()}`,
         cases: `/cases${filters()}`,
         outcomes: `/outcomes${filters()}`,
+        monitoring: '',
       }
       setData(await request(paths[selectedTab]))
     } catch (e) {
@@ -365,6 +372,9 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
       {notice && <div className="p1-notice" role="status">{notice}</div>}
 
       <main>
+        {tab === 'monitoring' ? (
+          <P2Monitoring institution={institution} />
+        ) : <>
         <section className="p1-panel">
           <div className="p1-heading">
             <div><span className="p1-kicker">LIVE BACKEND DATA</span><h2>{tabs.find(t => t.id === tab)?.label}</h2></div>
@@ -476,6 +486,7 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
             </form>
           </section>
         )}
+        </>}
       </main>
       <footer className="p1-footer">CohortOps P1 · Authenticated API workspace · No synthetic records</footer>
     </div>
