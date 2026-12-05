@@ -96,6 +96,7 @@ def _validate_connector_mappings(content):
         "kind",
         "occurred_at",
         "provenance",
+        "attendance_rate",
     }
 
     for target, source in mappings.items():

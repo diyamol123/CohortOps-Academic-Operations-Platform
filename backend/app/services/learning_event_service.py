@@ -1,6 +1,7 @@
 """Transactional ingestion of revisioned, institution-scoped learning events."""
 
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from uuid import UUID
 
 from sqlalchemy import select
@@ -30,6 +31,23 @@ class LearningEventSourceConflict(Exception):
     """Raised when an existing source event is linked to different records."""
 
 
+def normalize_attendance_rate(value):
+    """Validate an explicitly sourced attendance percentage."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+        raise ValueError("Attendance rate must be a numeric percentage.")
+    try:
+        rate = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        raise ValueError("Attendance rate must be a numeric percentage.") from None
+    if not rate.is_finite() or rate < 0 or rate > 100:
+        raise ValueError("Attendance rate must be between 0 and 100.")
+    if rate != rate.quantize(Decimal("0.01")):
+        raise ValueError("Attendance rate supports at most two decimal places.")
+    return rate
+
+
 def ingest_learning_event(
     session: Session,
     *,
@@ -42,6 +60,7 @@ def ingest_learning_event(
     kind: str,
     occurred_at: datetime,
     provenance: dict,
+    attendance_rate=None,
     return_status: bool = False,
 ) -> LearningEventRevision | tuple[LearningEventRevision, bool]:
     """
@@ -66,6 +85,7 @@ def ingest_learning_event(
     if not isinstance(provenance, dict):
         raise ValueError("Provenance must be a dictionary.")
 
+    attendance_rate = normalize_attendance_rate(attendance_rate)
     received_at = datetime.now(timezone.utc)
 
     with session.begin():
@@ -181,6 +201,7 @@ def ingest_learning_event(
             if (
                 existing_revision is not None
                 and existing_revision.kind == kind
+                and existing_revision.attendance_rate == attendance_rate
                 and existing_revision.occurred_at.astimezone(timezone.utc)
                     == occurred_at.astimezone(timezone.utc)
                 and stored_source == incoming_source
@@ -208,6 +229,7 @@ def ingest_learning_event(
             occurred_at=occurred_at,
             received_at=received_at,
             provenance=provenance,
+            attendance_rate=attendance_rate,
         )
 
         session.add(revision_record)

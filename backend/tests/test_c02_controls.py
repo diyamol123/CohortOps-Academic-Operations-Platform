@@ -21,7 +21,11 @@ from backend.app.models.learning_events import (
     LearningEvent,
     LearningEventRevision,
 )
-from backend.app.models.configuration import Configuration
+from backend.app.models.configuration import (
+    Configuration,
+    ConfigurationRevision,
+    ConfigurationEvent,
+)
 from backend.app.models.p2_monitoring import (
     ConnectorCheckpoint,
     ConnectorQuarantineRecord,
@@ -251,6 +255,43 @@ def c02_context():
         session.execute(
             delete(Connector).where(
                 Connector.institution_id == institution_id
+            )
+        )
+        # Delete configurations created by fixture identities first,
+        # including any that reference identities across institution scope.
+        fixture_configuration_ids = select(Configuration.id).where(
+            Configuration.created_by.in_(list(identities.values()))
+        )
+        session.execute(
+            delete(ConfigurationEvent).where(
+                ConfigurationEvent.configuration_id.in_(fixture_configuration_ids)
+            )
+        )
+        session.execute(
+            delete(ConfigurationRevision).where(
+                ConfigurationRevision.configuration_id.in_(fixture_configuration_ids)
+            )
+        )
+        session.execute(
+            delete(Configuration).where(
+                Configuration.id.in_(fixture_configuration_ids)
+            )
+        )
+
+        # Then remove remaining configuration records for this institution.
+        session.execute(
+            delete(ConfigurationEvent).where(
+                ConfigurationEvent.institution_id == institution_id
+            )
+        )
+        session.execute(
+            delete(ConfigurationRevision).where(
+                ConfigurationRevision.institution_id == institution_id
+            )
+        )
+        session.execute(
+            delete(Configuration).where(
+                Configuration.institution_id == institution_id
             )
         )
         session.execute(
@@ -940,6 +981,7 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
                     "connector_key": connector_key,
                     "field_mappings": {
                         "external_student_id": "student_ref",
+                        "attendance_rate": "attendance_pct",
                     },
                 },
             )
@@ -994,6 +1036,7 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
                     "external_event_id": "worker-success-event",
                     "revision": 1,
                     "kind": "attendance",
+                    "attendance_pct": 87.5,
                     "provenance": {"source": "integration-test"},
                 },
                 {
@@ -1002,6 +1045,7 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
                     "external_event_id": "worker-external-id-event",
                     "revision": 1,
                     "kind": "attendance",
+                    "attendance_pct": 87.5,
                     "provenance": {"source": "integration-test"},
                 },
                 {
@@ -1010,6 +1054,7 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
                     "external_event_id": "worker-unknown-id-event",
                     "revision": 1,
                     "kind": "attendance",
+                    "attendance_pct": 87.5,
                     "provenance": {"source": "integration-test"},
                 },
                 {
@@ -1018,6 +1063,7 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
                     "external_event_id": "private-event-identifier",
                     "revision": 1,
                     "kind": "attendance",
+                    "attendance_pct": 87.5,
                     "provenance": {"source": "integration-test"},
                 },
             ], "worker-watermark"
@@ -1073,6 +1119,7 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
                     "revision": "int",
                     "kind": "str",
                     "provenance": "dict",
+                    "attendance_pct": "float",
                 }
             }
             assert "private-event-identifier" not in str(quarantine.safe_record)
@@ -1336,6 +1383,7 @@ def test_connector_worker_stops_on_ambiguous_identity_without_advancing_checkpoi
                     "connector_key": connector_key,
                     "field_mappings": {
                         "external_student_id": "student_ref",
+                        "attendance_rate": "attendance_pct",
                     },
                 },
             )
@@ -1390,6 +1438,7 @@ def test_connector_worker_stops_on_ambiguous_identity_without_advancing_checkpoi
                     "external_event_id": "ambiguous-worker-event",
                     "revision": 1,
                     "kind": "attendance",
+                    "attendance_pct": 87.5,
                     "provenance": {"source": "ambiguous-identity-test"},
                 },
             ], "must-not-be-committed-watermark"
@@ -1450,6 +1499,12 @@ def test_connector_worker_stops_on_ambiguous_identity_without_advancing_checkpoi
     finally:
         with factory.begin() as session:
             if run_id is not None:
+                session.execute(
+                    delete(ConnectorCheckpoint).where(
+                        ConnectorCheckpoint.institution_id == institution_id,
+                        ConnectorCheckpoint.connector_id == connector_id,
+                    )
+                )
                 event_ids = select(LearningEvent.id).where(
                     LearningEvent.enrollment_id.in_(enrollment_ids)
                 )
@@ -1474,18 +1529,18 @@ def test_connector_worker_stops_on_ambiguous_identity_without_advancing_checkpoi
                     )
                 )
                 session.execute(
+                    delete(ConnectorCheckpoint).where(
+                        ConnectorCheckpoint.last_successful_run_id == run_id
+                    )
+                )
+                session.flush()
+                session.execute(
                     delete(ConnectorRefreshRun).where(
                         ConnectorRefreshRun.id == run_id
                     )
                 )
 
             if connector_id is not None:
-                session.execute(
-                    delete(ConnectorCheckpoint).where(
-                        ConnectorCheckpoint.institution_id == institution_id,
-                        ConnectorCheckpoint.connector_id == connector_id,
-                    )
-                )
                 session.execute(
                     delete(ConnectorFeedHealth).where(
                         ConnectorFeedHealth.institution_id == institution_id,

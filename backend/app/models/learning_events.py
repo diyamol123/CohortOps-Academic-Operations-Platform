@@ -1,5 +1,7 @@
 """Institution-scoped connectors and revision-preserving learning events."""
 
+from decimal import Decimal
+
 import uuid
 from datetime import datetime, timezone
 
@@ -9,6 +11,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Integer,
     JSON,
+    Numeric,
     String,
     UniqueConstraint,
 )
@@ -171,6 +174,10 @@ class LearningEventRevision(Base):
         default=dict,
     )
 
+    attendance_rate: Mapped[Decimal | None] = mapped_column(
+        Numeric(5, 2), nullable=True
+    )
+
     __table_args__ = (
         ForeignKeyConstraint(
             ["institution_id", "learning_event_id"],
@@ -184,5 +191,9 @@ class LearningEventRevision(Base):
         CheckConstraint(
             "revision > 0",
             name="ck_learning_event_revision_positive",
+        ),
+        CheckConstraint(
+            "attendance_rate IS NULL OR (attendance_rate >= 0 AND attendance_rate <= 100)",
+            name="ck_learning_event_attendance_rate_range",
         ),
     )

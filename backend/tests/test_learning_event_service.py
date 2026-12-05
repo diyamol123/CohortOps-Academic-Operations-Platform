@@ -143,6 +143,7 @@ def submit_event(
     occurred_at=None,
     kind="attendance_recorded",
     provenance=None,
+    attendance_rate=None,
     return_status=False,
 ):
     with context["factory"]() as session:
@@ -161,6 +162,7 @@ def submit_event(
                 if provenance is not None
                 else {"source": "integration-test"}
             ),
+            attendance_rate=attendance_rate,
             return_status=return_status,
         )
 
@@ -1568,3 +1570,62 @@ def test_counselor_cohort_grant_cannot_see_another_cohorts_cases(case_context):
             session.execute(
                 delete(UserIdentity).where(UserIdentity.id == user_id)
             )
+
+
+def test_attendance_rate_is_persisted(event_context):
+    from decimal import Decimal
+
+    event = submit_event(
+        event_context,
+        1,
+        "attendance-rate-event",
+        kind="attendance_recorded",
+        attendance_rate=87.5,
+    )
+
+    with event_context["factory"]() as session:
+        stored = session.execute(
+            select(LearningEventRevision).where(
+                LearningEventRevision.id == event.id
+            )
+        ).scalar_one()
+
+        assert stored.attendance_rate == Decimal("87.50")
+
+
+@pytest.mark.parametrize(
+    "rate",
+    [True, -0.01, 100.01, 87.123, "87.5", float("nan")],
+)
+def test_rejects_invalid_attendance_rate(event_context, rate):
+    with pytest.raises(ValueError):
+        submit_event(
+            event_context,
+            1,
+            "invalid-attendance-rate",
+            kind="attendance_recorded",
+            attendance_rate=rate,
+        )
+
+
+def test_duplicate_revision_with_changed_attendance_rate_is_rejected(event_context):
+    timestamp = datetime(2026, 11, 29, 10, 0, tzinfo=timezone.utc)
+
+    submit_event(
+        event_context,
+        1,
+        "changed-attendance-rate-replay",
+        occurred_at=timestamp,
+        kind="attendance_recorded",
+        attendance_rate=80,
+    )
+
+    with pytest.raises(LearningEventRevisionConflict):
+        submit_event(
+            event_context,
+            1,
+            "changed-attendance-rate-replay",
+            occurred_at=timestamp,
+            kind="attendance_recorded",
+            attendance_rate=81,
+        )

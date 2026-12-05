@@ -3,6 +3,7 @@
 import hashlib
 import json
 import sys
+from decimal import Decimal, InvalidOperation
 from datetime import datetime, timezone
 from uuid import UUID
 
@@ -155,6 +156,24 @@ def _record_validation_error(record, adapter_name):
     kind = record["kind"]
     if not isinstance(kind, str) or not kind or len(kind) > 100:
         return "invalid_event_kind"
+
+    attendance_rate = record.get("attendance_rate")
+    if kind.strip().lower().startswith("attendance") and attendance_rate is None:
+        return "missing_attendance_rate"
+    if attendance_rate is not None:
+        if isinstance(attendance_rate, bool) or not isinstance(attendance_rate, (int, float)):
+            return "invalid_attendance_rate"
+        try:
+            rate = Decimal(str(attendance_rate))
+        except (InvalidOperation, ValueError):
+            return "invalid_attendance_rate"
+        if (
+            not rate.is_finite()
+            or rate < 0
+            or rate > 100
+            or rate != rate.quantize(Decimal("0.01"))
+        ):
+            return "invalid_attendance_rate"
 
     if not isinstance(record.get("provenance", {}), dict):
         return "invalid_provenance"
@@ -533,6 +552,7 @@ def run_connector_refresh(run_id: UUID):
                     revision=mapped_record["revision"],
                     kind=mapped_record["kind"],
                     occurred_at=occurred_at,
+                    attendance_rate=mapped_record.get("attendance_rate"),
                     provenance={
                         **provenance,
                         "connector_key": connector_key,
