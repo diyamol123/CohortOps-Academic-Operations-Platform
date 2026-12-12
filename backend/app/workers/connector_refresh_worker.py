@@ -11,13 +11,19 @@ from sqlalchemy import select
 
 from backend.app.db.session import get_session_factory
 from backend.app.models.c02_controls import ConnectorRefreshRun
+from backend.app.models.cases import SupportCase
 from backend.app.models.configuration import Configuration, ConfigurationRevision
-from backend.app.models.learning_events import Connector
+from backend.app.models.learning_events import (
+    Connector,
+    LearningEvent,
+    LearningEventRevision,
+)
 from backend.app.models.learners import Enrollment, LearnerSourceAlias
 from backend.app.models.p2_monitoring import (
     ConnectorCheckpoint,
     ConnectorFeedHealth,
     ConnectorQuarantineRecord,
+    SupportPolicyRun,
 )
 from backend.app.services.c02_control_service import (
     claim_connector_refresh,
@@ -26,6 +32,13 @@ from backend.app.services.c02_control_service import (
 from backend.app.services.connector_adapter_service import (
     ConnectorAdapterError,
     execute_registered_adapter,
+)
+from backend.app.services.policy_service import (
+    resolve_published_support_policy,
+)
+from backend.app.services.case_service import (
+    ActiveCaseConflict,
+    create_support_case,
 )
 from backend.app.services.learning_event_service import (
     ingest_learning_event,
@@ -174,6 +187,15 @@ def _record_validation_error(record, adapter_name):
             or rate != rate.quantize(Decimal("0.01"))
         ):
             return "invalid_attendance_rate"
+
+    missed_submissions = record.get("missed_submissions")
+    if missed_submissions is not None and (
+        isinstance(missed_submissions, bool)
+        or not isinstance(missed_submissions, int)
+        or missed_submissions < 0
+        or missed_submissions > 1000
+    ):
+        return "invalid_missed_submissions"
 
     if not isinstance(record.get("provenance", {}), dict):
         return "invalid_provenance"
@@ -418,6 +440,7 @@ def run_connector_refresh(run_id: UUID):
         created = 0
         updated = 0
         quarantined = 0
+        processed_revision_ids = []
 
         field_mappings = content.get("field_mappings", {})
 
@@ -542,7 +565,7 @@ def run_connector_refresh(run_id: UUID):
             # This service owns its transaction; use a fresh session for each
             # event so a partially completed batch remains safely revisioned.
             with factory() as event_session:
-                _, event_created = ingest_learning_event(
+                revision_record, event_created = ingest_learning_event(
                     event_session,
                     institution_id=institution_id,
                     program_id=program_id,
@@ -553,6 +576,7 @@ def run_connector_refresh(run_id: UUID):
                     kind=mapped_record["kind"],
                     occurred_at=occurred_at,
                     attendance_rate=mapped_record.get("attendance_rate"),
+                    missed_submissions=mapped_record.get("missed_submissions"),
                     provenance={
                         **provenance,
                         "connector_key": connector_key,
@@ -562,6 +586,7 @@ def run_connector_refresh(run_id: UUID):
                 )
 
             if event_created:
+                processed_revision_ids.append(revision_record.id)
                 if mapped_record["revision"] == 1:
                     created += 1
                 else:
@@ -595,6 +620,233 @@ def run_connector_refresh(run_id: UUID):
 
             if run.status != "running":
                 raise ConnectorAdapterError("refresh_run_not_active")
+
+            # Evaluate this refresh's committed event revisions against the
+            # exact currently published policy for this program.
+            published_policy = resolve_published_support_policy(
+                session,
+                institution_id=run.institution_id,
+                program_id=program_id,
+            )
+
+            if published_policy is not None:
+                event_rows = []
+                if processed_revision_ids:
+                    event_rows = session.execute(
+                        select(
+                            LearningEventRevision,
+                            LearningEvent,
+                            Enrollment,
+                        )
+                        .join(
+                            LearningEvent,
+                            LearningEventRevision.learning_event_id
+                            == LearningEvent.id,
+                        )
+                        .join(
+                            Enrollment,
+                            LearningEvent.enrollment_id == Enrollment.id,
+                        )
+                        .where(
+                            LearningEventRevision.id.in_(processed_revision_ids),
+                            LearningEvent.institution_id == run.institution_id,
+                            LearningEvent.program_id == program_id,
+                            Enrollment.institution_id == run.institution_id,
+                            Enrollment.program_id == program_id,
+                        )
+                    ).all()
+
+                decision_policy = published_policy["policy"]["decision"]
+                threshold = decision_policy["priority_attendance_below"]
+                threshold_decimal = Decimal(str(threshold))
+                missed_threshold = decision_policy[
+                    "priority_missed_submissions_at_least"
+                ]
+
+                evaluated_count = 0
+                affected_count = 0
+                records_with_attendance = 0
+                records_missing_attendance = 0
+                records_with_missed = 0
+                records_missing_missed = 0
+                decision_missing_count = 0
+                attendance_total = Decimal("0")
+                cases_created = 0
+                handled_enrollments = set()
+                concern = (
+                    "Policy priority outreach "
+                    "(attendance and missed submissions)"
+                )
+                cohorts = {}
+
+                for revision_row, event, enrollment in event_rows:
+                    cohort_key = (
+                        str(enrollment.cohort_id)
+                        if enrollment.cohort_id is not None
+                        else "unassigned"
+                    )
+                    stats = cohorts.setdefault(
+                        cohort_key,
+                        {
+                            "event_records": 0,
+                            "evaluated_count": 0,
+                            "affected_count": 0,
+                            "records_with_attendance": 0,
+                            "records_missing_attendance": 0,
+                            "records_with_missed_submissions": 0,
+                            "records_missing_missed_submissions": 0,
+                            "decision_missing_data_count": 0,
+                            "attendance_total": Decimal("0"),
+                        },
+                    )
+                    stats["event_records"] += 1
+
+                    rate = revision_row.attendance_rate
+                    missed = revision_row.missed_submissions
+
+                    if rate is None:
+                        records_missing_attendance += 1
+                        stats["records_missing_attendance"] += 1
+                    else:
+                        rate = Decimal(rate)
+                        records_with_attendance += 1
+                        stats["records_with_attendance"] += 1
+                        attendance_total += rate
+                        stats["attendance_total"] += rate
+
+                    if missed is None:
+                        records_missing_missed += 1
+                        stats["records_missing_missed_submissions"] += 1
+                    else:
+                        records_with_missed += 1
+                        stats["records_with_missed_submissions"] += 1
+
+                    # Missing either input means the decision is not evaluable.
+                    if rate is None or missed is None:
+                        decision_missing_count += 1
+                        stats["decision_missing_data_count"] += 1
+                        continue
+
+                    evaluated_count += 1
+                    stats["evaluated_count"] += 1
+
+                    eligible = (
+                        rate < threshold_decimal
+                        and missed >= missed_threshold
+                    )
+                    if not eligible:
+                        continue
+
+                    affected_count += 1
+                    stats["affected_count"] += 1
+
+                    # One active policy case per enrollment and concern.
+                    if enrollment.id in handled_enrollments:
+                        continue
+                    handled_enrollments.add(enrollment.id)
+
+                    existing_case = session.scalar(
+                        select(SupportCase.id).where(
+                            SupportCase.institution_id == run.institution_id,
+                            SupportCase.program_id == program_id,
+                            SupportCase.enrollment_id == enrollment.id,
+                            SupportCase.concern == concern,
+                            SupportCase.status != "resolved",
+                        )
+                    )
+                    if existing_case is not None:
+                        continue
+
+                    try:
+                        with session.begin_nested():
+                            create_support_case(
+                                session,
+                                institution_id=run.institution_id,
+                                program_id=program_id,
+                                enrollment_id=enrollment.id,
+                                concern=concern,
+                                actor_id="connector-policy-worker",
+                                correlation_id=run.id,
+                            )
+                        cases_created += 1
+                    except ActiveCaseConflict:
+                        # A concurrent worker already created the active case.
+                        pass
+
+                cohort_summary = {}
+                for cohort_key, stats in cohorts.items():
+                    attendance_count = stats["records_with_attendance"]
+                    cohort_summary[cohort_key] = {
+                        "event_records": stats["event_records"],
+                        "evaluated_count": stats["evaluated_count"],
+                        "affected_count": stats["affected_count"],
+                        "records_with_attendance": attendance_count,
+                        "records_missing_attendance": (
+                            stats["records_missing_attendance"]
+                        ),
+                        "records_with_missed_submissions": (
+                            stats["records_with_missed_submissions"]
+                        ),
+                        "records_missing_missed_submissions": (
+                            stats["records_missing_missed_submissions"]
+                        ),
+                        "decision_missing_data_count": (
+                            stats["decision_missing_data_count"]
+                        ),
+                        "mean_attendance_rate": (
+                            round(
+                                float(stats["attendance_total"] / attendance_count),
+                                2,
+                            )
+                            if attendance_count else None
+                        ),
+                    }
+
+                evaluation_time = datetime.now(timezone.utc)
+                session.add(
+                    SupportPolicyRun(
+                        institution_id=run.institution_id,
+                        program_id=program_id,
+                        configuration_id=UUID(
+                            published_policy["configuration_id"]
+                        ),
+                        configuration_revision=published_policy["revision"],
+                        refresh_run_id=run.id,
+                        status="completed",
+                        evaluated_count=evaluated_count,
+                        affected_count=affected_count,
+                        result_summary={
+                            "metric": "priority_outreach_eligibility",
+                            "unit": "source_event_records",
+                            "threshold": {
+                                "operator": "below",
+                                "value": threshold,
+                            },
+                            "priority_threshold": threshold,
+                            "missed_submissions_threshold": missed_threshold,
+                            "records_with_attendance": records_with_attendance,
+                            "records_missing_attendance": records_missing_attendance,
+                            "records_with_missed_submissions": records_with_missed,
+                            "records_missing_missed_submissions": records_missing_missed,
+                            "decision_missing_data_count": decision_missing_count,
+                            "mean_attendance_rate": (
+                                round(
+                                    float(attendance_total / records_with_attendance),
+                                    2,
+                                )
+                                if records_with_attendance else None
+                            ),
+                            "cases_created": cases_created,
+                            "cohorts": cohort_summary,
+                            "policy_content_hash": published_policy["content_hash"],
+                            "source_event_revision_ids": [
+                                str(row[0].id) for row in event_rows
+                            ],
+                        },
+                        started_at=evaluation_time,
+                        completed_at=evaluation_time,
+                    )
+                )
 
             now = datetime.now(timezone.utc)
             run.source_watermark = watermark

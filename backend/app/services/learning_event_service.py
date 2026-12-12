@@ -48,6 +48,16 @@ def normalize_attendance_rate(value):
     return rate
 
 
+def normalize_missed_submissions(value):
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("Missed submissions must be a whole number.")
+    if value < 0 or value > 1000:
+        raise ValueError("Missed submissions must be between 0 and 1000.")
+    return value
+
+
 def ingest_learning_event(
     session: Session,
     *,
@@ -61,6 +71,7 @@ def ingest_learning_event(
     occurred_at: datetime,
     provenance: dict,
     attendance_rate=None,
+    missed_submissions=None,
     return_status: bool = False,
 ) -> LearningEventRevision | tuple[LearningEventRevision, bool]:
     """
@@ -86,6 +97,7 @@ def ingest_learning_event(
         raise ValueError("Provenance must be a dictionary.")
 
     attendance_rate = normalize_attendance_rate(attendance_rate)
+    missed_submissions = normalize_missed_submissions(missed_submissions)
     received_at = datetime.now(timezone.utc)
 
     with session.begin():
@@ -202,6 +214,7 @@ def ingest_learning_event(
                 existing_revision is not None
                 and existing_revision.kind == kind
                 and existing_revision.attendance_rate == attendance_rate
+                and existing_revision.missed_submissions == missed_submissions
                 and existing_revision.occurred_at.astimezone(timezone.utc)
                     == occurred_at.astimezone(timezone.utc)
                 and stored_source == incoming_source
@@ -230,6 +243,7 @@ def ingest_learning_event(
             received_at=received_at,
             provenance=provenance,
             attendance_rate=attendance_rate,
+            missed_submissions=missed_submissions,
         )
 
         session.add(revision_record)

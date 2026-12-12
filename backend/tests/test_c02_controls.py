@@ -874,6 +874,8 @@ def test_connector_worker_fails_closed_without_published_configuration(c02_conte
 
 
 def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
+    from copy import deepcopy
+    from backend.app.models.cases import CaseEvent, SupportCase
     from backend.app.models.configuration import (
         ConfigurationEvent,
         ConfigurationRevision,
@@ -883,6 +885,7 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
         test_configuration,
         publish_configuration,
     )
+    from backend.app.services.policy_service import DEFAULT_POLICY
     from backend.app.services.c02_control_service import create_quota_policy
     from backend.app.workers.connector_refresh_worker import run_connector_refresh
 
@@ -897,7 +900,10 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
     cohort_id = uuid4()
     enrollment_id = uuid4()
     configuration_id = None
+    policy_configuration_id = None
+    connector_id = None
     run_id = None
+    replay_run_id = None
 
     try:
         with factory.begin() as session:
@@ -910,6 +916,7 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
             ).scalars().first()
             connector_id = connector.id
             connector_key = connector.connector_key
+
             session.add(
                 ConnectorCheckpoint(
                     institution_id=institution_id,
@@ -917,7 +924,6 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
                     source_watermark="previous-watermark",
                 )
             )
-
             session.add(
                 Learner(
                     id=learner_id,
@@ -960,12 +966,9 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
                 )
             )
 
-        def fake_test_adapter(**kwargs):
-            return [], "test-watermark"
-
         monkeypatch.setattr(
             "backend.app.services.configuration_service.execute_registered_adapter",
-            fake_test_adapter,
+            lambda **kwargs: ([], "test-watermark"),
         )
 
         with factory.begin() as session:
@@ -982,6 +985,7 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
                     "field_mappings": {
                         "external_student_id": "student_ref",
                         "attendance_rate": "attendance_pct",
+                        "missed_submissions": "missed_count",
                     },
                 },
             )
@@ -1005,6 +1009,39 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
                 actor_id=admin_id,
                 configuration_id=configuration_id,
                 expected_revision=revision_number,
+            )
+
+        # Publish a versioned support policy for the worker to evaluate.
+        with factory.begin() as session:
+            policy_config, policy_revision = create_configuration(
+                session,
+                access=_access(session, context, "config_admin"),
+                actor_id=admin_id,
+                institution_id=institution_id,
+                program_id=program_id,
+                kind="policy",
+                content=deepcopy(DEFAULT_POLICY),
+            )
+            policy_configuration_id = policy_config.id
+            policy_revision_number = policy_revision.revision
+
+        with factory.begin() as session:
+            policy_test = test_configuration(
+                session,
+                access=_access(session, context, "config_admin"),
+                actor_id=admin_id,
+                configuration_id=policy_configuration_id,
+                expected_revision=policy_revision_number,
+            )
+            assert policy_test.test_result["passed"] is True
+
+        with factory.begin() as session:
+            publish_configuration(
+                session,
+                access=_access(session, context, "config_admin"),
+                actor_id=admin_id,
+                configuration_id=policy_configuration_id,
+                expected_revision=policy_revision_number,
             )
 
         with factory.begin() as session:
@@ -1036,7 +1073,8 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
                     "external_event_id": "worker-success-event",
                     "revision": 1,
                     "kind": "attendance",
-                    "attendance_pct": 87.5,
+                    "attendance_pct": 60.0,
+                    "missed_count": 3,
                     "provenance": {"source": "integration-test"},
                 },
                 {
@@ -1089,6 +1127,57 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
             assert saved_run.records_created == 2
             assert saved_run.completed_at is not None
 
+            policy_run = session.execute(
+                select(SupportPolicyRun).where(
+                    SupportPolicyRun.refresh_run_id == run_id
+                )
+            ).scalar_one()
+
+            assert policy_run.status == "completed"
+            assert policy_run.configuration_id == policy_configuration_id
+            assert policy_run.configuration_revision == policy_revision_number
+            assert policy_run.evaluated_count == 1
+            assert policy_run.affected_count == 1
+
+            summary = policy_run.result_summary
+            assert summary["metric"] == "priority_outreach_eligibility"
+            assert summary["unit"] == "source_event_records"
+            assert summary["threshold"]["value"] == 75
+            assert summary["missed_submissions_threshold"] == 2
+            assert summary["records_with_attendance"] == 2
+            assert summary["records_missing_attendance"] == 0
+            assert summary["records_with_missed_submissions"] == 1
+            assert summary["records_missing_missed_submissions"] == 1
+            assert summary["decision_missing_data_count"] == 1
+            assert summary["mean_attendance_rate"] == 73.75
+            assert summary["cases_created"] == 1
+            assert len(summary["source_event_revision_ids"]) == 2
+
+            cohort_summary = summary["cohorts"][str(cohort_id)]
+            assert cohort_summary["event_records"] == 2
+            assert cohort_summary["evaluated_count"] == 1
+            assert cohort_summary["affected_count"] == 1
+            assert cohort_summary["records_with_missed_submissions"] == 1
+            assert cohort_summary["records_missing_missed_submissions"] == 1
+            assert cohort_summary["decision_missing_data_count"] == 1
+            assert cohort_summary["mean_attendance_rate"] == 73.75
+
+            active_cases = session.execute(
+                select(SupportCase).where(
+                    SupportCase.enrollment_id == enrollment_id,
+                    SupportCase.status != "resolved",
+                )
+            ).scalars().all()
+            assert len(active_cases) == 1
+
+            case_events = session.execute(
+                select(CaseEvent).where(
+                    CaseEvent.case_id == active_cases[0].id
+                )
+            ).scalars().all()
+            assert len(case_events) == 1
+            assert case_events[0].event_type == "case_created"
+
             quarantine = session.execute(
                 select(ConnectorQuarantineRecord).where(
                     ConnectorQuarantineRecord.institution_id == institution_id,
@@ -1102,16 +1191,14 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
                 "invalid_enrollment_id",
                 "identity_not_found",
             }
-            invalid_enrollment_quarantine = next(
+            invalid_quarantine = next(
                 item for item in quarantine
                 if item.reason_code == "invalid_enrollment_id"
             )
-            quarantine = invalid_enrollment_quarantine
-
-            assert quarantine.status == "quarantined"
-            assert len(quarantine.payload_digest) == 64
-            assert quarantine.external_event_id is None
-            assert quarantine.safe_record == {
+            assert invalid_quarantine.status == "quarantined"
+            assert len(invalid_quarantine.payload_digest) == 64
+            assert invalid_quarantine.external_event_id is None
+            assert invalid_quarantine.safe_record == {
                 "field_types": {
                     "enrollment_id": "str",
                     "occurred_at": "str",
@@ -1122,7 +1209,9 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
                     "attendance_pct": "float",
                 }
             }
-            assert "private-event-identifier" not in str(quarantine.safe_record)
+            assert "private-event-identifier" not in str(
+                invalid_quarantine.safe_record
+            )
 
             checkpoint = session.execute(
                 select(ConnectorCheckpoint).where(
@@ -1162,9 +1251,64 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
             ).scalar_one()
 
             assert event_revision.kind == "attendance"
+            assert event_revision.attendance_rate == 60.0
+            assert event_revision.missed_submissions == 3
             assert event_revision.provenance["connector_key"] == connector_key
             assert event_revision.provenance["configuration_revision"] == 1
 
+        # Replay the exact same source revision in a second refresh.
+        with factory.begin() as session:
+            replay_queued = queue_connector_refresh(
+                session,
+                access=_access(session, context, "operator"),
+                actor_id=operator_id,
+                institution_id=institution_id,
+                connector_id=connector_id,
+            )
+            replay_run_id = replay_queued.id
+
+        monkeypatch.setattr(
+            "backend.app.workers.connector_refresh_worker.execute_registered_adapter",
+            lambda **kwargs: (
+                [{
+                    "enrollment_id": str(enrollment_id),
+                    "occurred_at": "2026-01-02T12:00:00+00:00",
+                    "external_event_id": "worker-success-event",
+                    "revision": 1,
+                    "kind": "attendance",
+                    "attendance_pct": 60.0,
+                    "missed_count": 3,
+                    "provenance": {"source": "integration-test"},
+                }],
+                "replay-watermark",
+            ),
+        )
+
+        replay_result = run_connector_refresh(replay_run_id)
+        assert replay_result["status"] == "succeeded"
+        assert replay_result["records_created"] == 0
+
+        with factory() as session:
+            replay_policy_run = session.execute(
+                select(SupportPolicyRun).where(
+                    SupportPolicyRun.refresh_run_id == replay_run_id
+                )
+            ).scalar_one()
+            assert replay_policy_run.evaluated_count == 0
+            assert replay_policy_run.affected_count == 0
+            assert replay_policy_run.result_summary[
+                "source_event_revision_ids"
+            ] == []
+            assert replay_policy_run.result_summary["cases_created"] == 0
+            active_cases = session.execute(
+                select(SupportCase).where(
+                    SupportCase.enrollment_id == enrollment_id,
+                    SupportCase.status != "resolved",
+                )
+            ).scalars().all()
+            assert len(active_cases) == 1
+
+        with factory() as session:
             external_event = session.execute(
                 select(LearningEvent).where(
                     LearningEvent.enrollment_id == enrollment_id,
@@ -1175,7 +1319,17 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
 
     finally:
         with factory.begin() as session:
-            # Delete event history before its parent event.
+            case_ids = select(SupportCase.id).where(
+                SupportCase.enrollment_id == enrollment_id
+            )
+            session.execute(
+                delete(CaseEvent).where(CaseEvent.case_id.in_(case_ids))
+            )
+            session.execute(
+                delete(SupportCase).where(
+                    SupportCase.enrollment_id == enrollment_id
+                )
+            )
             session.execute(
                 delete(LearningEventRevision).where(
                     LearningEventRevision.learning_event_id.in_(
@@ -1191,34 +1345,39 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
                 )
             )
 
-            # Remove P2 rows that reference this refresh run/connector.
-            if run_id is not None:
+            if connector_id is not None:
+                session.execute(
+                    delete(ConnectorCheckpoint).where(
+                        ConnectorCheckpoint.connector_id == connector_id
+                    )
+                )
+
+            for cleanup_run_id in (run_id, replay_run_id):
+                if cleanup_run_id is None:
+                    continue
                 session.execute(
                     delete(SupportPolicyRun).where(
-                        SupportPolicyRun.refresh_run_id == run_id
+                        SupportPolicyRun.refresh_run_id == cleanup_run_id
                     )
                 )
                 session.execute(
                     delete(ConnectorQuarantineRecord).where(
-                        ConnectorQuarantineRecord.refresh_run_id == run_id
-                    )
-                )
-                session.execute(
-                    delete(ConnectorCheckpoint).where(
-                        ConnectorCheckpoint.last_successful_run_id == run_id
+                        ConnectorQuarantineRecord.refresh_run_id == cleanup_run_id
                     )
                 )
                 session.execute(
                     delete(ConnectorRefreshRun).where(
-                        ConnectorRefreshRun.id == run_id
+                        ConnectorRefreshRun.id == cleanup_run_id
                     )
                 )
 
-            session.execute(
-                delete(ConnectorFeedHealth).where(
-                    ConnectorFeedHealth.connector_id == connector_id
+            if connector_id is not None:
+                session.execute(
+                    delete(ConnectorFeedHealth).where(
+                        ConnectorFeedHealth.connector_id == connector_id
+                    )
                 )
-            )
+
             session.execute(
                 delete(LearnerSourceAlias).where(
                     LearnerSourceAlias.institution_id == institution_id,
@@ -1231,22 +1390,24 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
             session.execute(delete(Learner).where(Learner.id == learner_id))
             session.execute(delete(Cohort).where(Cohort.id == cohort_id))
 
-            if configuration_id is not None:
-                session.execute(
-                    delete(ConfigurationEvent).where(
-                        ConfigurationEvent.configuration_id == configuration_id
+            for config_id in (configuration_id, policy_configuration_id):
+                if config_id is not None:
+                    session.execute(
+                        delete(ConfigurationEvent).where(
+                            ConfigurationEvent.configuration_id == config_id
+                        )
                     )
-                )
-                session.execute(
-                    delete(ConfigurationRevision).where(
-                        ConfigurationRevision.configuration_id == configuration_id
+                    session.execute(
+                        delete(ConfigurationRevision).where(
+                            ConfigurationRevision.configuration_id == config_id
+                        )
                     )
-                )
-                session.execute(
-                    delete(Configuration).where(
-                        Configuration.id == configuration_id
+                    session.execute(
+                        delete(Configuration).where(
+                            Configuration.id == config_id
+                        )
                     )
-                )
+
             session.execute(
                 delete(WorkloadQuotaUsage).where(
                     WorkloadQuotaUsage.institution_id == institution_id
@@ -1258,6 +1419,7 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
                     WorkloadQuotaPolicy.workload_key == "connector_refresh",
                 )
             )
+
 
 
 def test_connector_worker_stops_on_ambiguous_identity_without_advancing_checkpoint(

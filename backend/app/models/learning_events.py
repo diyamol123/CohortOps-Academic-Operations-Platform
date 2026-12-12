@@ -177,6 +177,9 @@ class LearningEventRevision(Base):
     attendance_rate: Mapped[Decimal | None] = mapped_column(
         Numeric(5, 2), nullable=True
     )
+    missed_submissions: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
 
     __table_args__ = (
         ForeignKeyConstraint(
@@ -195,5 +198,9 @@ class LearningEventRevision(Base):
         CheckConstraint(
             "attendance_rate IS NULL OR (attendance_rate >= 0 AND attendance_rate <= 100)",
             name="ck_learning_event_attendance_rate_range",
+        ),
+        CheckConstraint(
+            "missed_submissions IS NULL OR missed_submissions >= 0",
+            name="ck_learning_event_missed_submissions_nonnegative",
         ),
     )

@@ -1,0 +1,10 @@
+============================= test session starts ==============================
+platform linux -- Python 3.11.18, pytest-9.2.0, pluggy-1.7.0 -- /usr/local/bin/python3.11
+cachedir: .pytest_cache
+rootdir: /app
+plugins: anyio-4.16.0, langsmith-0.16.2
+collecting ... collected 1 item
+
+backend/tests/test_c02_controls.py::test_connector_worker_successfully_ingests_event PASSED [100%]
+
+============================== 1 passed in 0.21s ===============================

@@ -21,12 +21,14 @@ from backend.app.models.p2_monitoring import (
     ConnectorCheckpoint,
     ConnectorFeedHealth,
     ConnectorQuarantineRecord,
+    SupportPolicyRun,
 )
 from backend.app.models.academic import Institution, Program, Cohort
 from backend.app.services.idempotency_service import (
     IdempotencyConflict,
     execute_idempotent,
 )
+from backend.app.models.learning_events import Connector
 from backend.app.models.learners import Enrollment
 from backend.app.services.scope_service import scope_allows
 from backend.app.services.csv_import_service import (
@@ -835,7 +837,6 @@ def operations_summary(
     from sqlalchemy import func, select
     from backend.app.models.cases import FollowUp
     from backend.app.models.signals import Signal
-    from backend.app.models.learners import Enrollment
 
     access = _access(session, principal, institution_id)
     visible_enrollments = _visible_enrollment_statement(access)
@@ -2236,6 +2237,13 @@ class ConfigurationCreate(BaseModel):
     credential_binding: str | None = None
 
 
+class ConnectorCreate(BaseModel):
+    institution_id: UUID
+    program_id: UUID
+    connector_key: str = Field(min_length=1, max_length=100)
+    name: str = Field(min_length=1, max_length=200)
+
+
 class ConfigurationDraftUpdate(BaseModel):
     expected_revision: int = Field(ge=1)
     content: dict
@@ -2331,6 +2339,71 @@ def create_configuration_api(
         }
     except (PermissionError, LookupError, ValueError) as error:
         _configuration_error(session, error)
+
+
+@router.post("/connectors", status_code=201)
+def create_connector_api(
+    payload: ConnectorCreate,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    access = _access(session, principal, payload.institution_id)
+
+    if not scope_allows(
+        access,
+        institution_id=payload.institution_id,
+        program_id=payload.program_id,
+        required_roles={"configuration_administrator"},
+    ):
+        raise HTTPException(404, "Resource not found.")
+
+    program = session.execute(
+        select(Program).where(
+            Program.id == payload.program_id,
+            Program.institution_id == payload.institution_id,
+        )
+    ).scalar_one_or_none()
+
+    if program is None:
+        raise HTTPException(404, "Resource not found.")
+
+    connector_key = payload.connector_key.strip()
+    name = payload.name.strip()
+
+    if not connector_key or not name:
+        raise HTTPException(422, "Connector key and name are required.")
+
+    existing = session.execute(
+        select(Connector).where(
+            Connector.institution_id == payload.institution_id,
+            Connector.connector_key == connector_key,
+        )
+    ).scalar_one_or_none()
+
+    if existing is not None:
+        raise HTTPException(409, "Connector key already exists.")
+
+    connector = Connector(
+        institution_id=payload.institution_id,
+        program_id=payload.program_id,
+        connector_key=connector_key,
+        name=name,
+        status="active",
+        revision=1,
+    )
+    session.add(connector)
+    session.commit()
+    session.refresh(connector)
+
+    return {
+        "id": str(connector.id),
+        "institution_id": str(connector.institution_id),
+        "program_id": str(connector.program_id),
+        "connector_key": connector.connector_key,
+        "name": connector.name,
+        "status": connector.status,
+        "revision": connector.revision,
+    }
 
 
 @router.patch("/configurations/{configuration_id}/draft")
@@ -2786,23 +2859,32 @@ def preview_access_grant_api(
 @router.get("/connector-monitoring/health")
 def list_connector_feed_health_api(
     institution_id: UUID,
+    program_id: UUID,
+    cohort_id: UUID,
     session: Session = Depends(get_db),
     principal: AuthenticatedPrincipal = Depends(get_current_user),
 ):
-    """List institution-scoped connector freshness metadata."""
+    """List connector freshness metadata within the selected academic scope."""
     access = _access(session, principal, institution_id)
-    if not scope_allows(
-        access,
-        institution_id=institution_id,
-        required_roles={"technical_operator"},
+    cohort = session.execute(select(Cohort.id).where(
+        Cohort.id == cohort_id,
+        Cohort.program_id == program_id,
+        Cohort.institution_id == institution_id,
+    )).scalar_one_or_none()
+    if cohort is None or not scope_allows(
+        access, institution_id=institution_id, program_id=program_id,
+        cohort_id=cohort_id, required_roles={"technical_operator"},
     ):
         raise HTTPException(404, "Resource not found.")
 
     rows = session.execute(
         select(ConnectorFeedHealth)
-        .where(ConnectorFeedHealth.institution_id == institution_id)
-        .order_by(ConnectorFeedHealth.updated_at.desc())
-        .limit(100)
+        .join(Connector, Connector.id == ConnectorFeedHealth.connector_id)
+        .where(
+            ConnectorFeedHealth.institution_id == institution_id,
+            Connector.program_id == program_id,
+        )
+        .order_by(ConnectorFeedHealth.updated_at.desc()).limit(100)
     ).scalars().all()
 
     now = datetime.now(timezone.utc)
@@ -2812,15 +2894,12 @@ def list_connector_feed_health_api(
             return "failed"
         if row.last_success_at is None:
             return "never_synced"
-
         last_success = row.last_success_at
         if last_success.tzinfo is None:
             last_success = last_success.replace(tzinfo=timezone.utc)
-
-        age_seconds = (now - last_success).total_seconds()
-        if age_seconds > row.freshness_limit_seconds:
-            return "stale"
-        return "fresh"
+        return "stale" if (
+            now - last_success
+        ).total_seconds() > row.freshness_limit_seconds else "fresh"
 
     return {
         "items": [
@@ -2828,14 +2907,8 @@ def list_connector_feed_health_api(
                 "connector_id": str(row.connector_id),
                 "status": effective_feed_status(row),
                 "freshness_limit_seconds": row.freshness_limit_seconds,
-                "last_attempt_at": (
-                    row.last_attempt_at.isoformat()
-                    if row.last_attempt_at else None
-                ),
-                "last_success_at": (
-                    row.last_success_at.isoformat()
-                    if row.last_success_at else None
-                ),
+                "last_attempt_at": row.last_attempt_at.isoformat() if row.last_attempt_at else None,
+                "last_success_at": row.last_success_at.isoformat() if row.last_success_at else None,
                 "last_failure_code": row.last_failure_code,
                 "updated_at": row.updated_at.isoformat(),
             }
@@ -2845,24 +2918,45 @@ def list_connector_feed_health_api(
     }
 
 
+
 @router.get("/connector-monitoring/checkpoints")
 def list_connector_checkpoints_api(
     institution_id: UUID,
+    program_id: UUID,
+    cohort_id: UUID,
     session: Session = Depends(get_db),
     principal: AuthenticatedPrincipal = Depends(get_current_user),
 ):
-    """List checkpoint metadata without exposing opaque source watermarks."""
+    """List checkpoint metadata within the selected academic scope."""
     access = _access(session, principal, institution_id)
-    if not scope_allows(
+
+    cohort = session.execute(
+        select(Cohort.id).where(
+            Cohort.id == cohort_id,
+            Cohort.program_id == program_id,
+            Cohort.institution_id == institution_id,
+        )
+    ).scalar_one_or_none()
+
+    if cohort is None or not scope_allows(
         access,
         institution_id=institution_id,
+        program_id=program_id,
+        cohort_id=cohort_id,
         required_roles={"technical_operator"},
     ):
         raise HTTPException(404, "Resource not found.")
 
     rows = session.execute(
         select(ConnectorCheckpoint)
-        .where(ConnectorCheckpoint.institution_id == institution_id)
+        .join(
+            Connector,
+            Connector.id == ConnectorCheckpoint.connector_id,
+        )
+        .where(
+            ConnectorCheckpoint.institution_id == institution_id,
+            Connector.program_id == program_id,
+        )
         .order_by(ConnectorCheckpoint.updated_at.desc())
         .limit(100)
     ).scalars().all()
@@ -2881,8 +2975,62 @@ def list_connector_checkpoints_api(
                     if row.configuration_id else None
                 ),
                 "configuration_revision": row.configuration_revision,
-                "program_id": str(row.program_id) if row.program_id else None,
+                "program_id": (
+                    str(row.program_id) if row.program_id else None
+                ),
                 "updated_at": row.updated_at.isoformat(),
+            }
+            for row in rows
+        ],
+        "count": len(rows),
+    }
+
+
+@router.get("/connector-monitoring/policy-runs")
+def list_support_policy_runs_api(
+    institution_id: UUID,
+    program_id: UUID,
+    cohort_id: UUID,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    """List policy evaluation results within the selected academic scope."""
+    access = _access(session, principal, institution_id)
+    cohort = session.execute(select(Cohort.id).where(
+        Cohort.id == cohort_id,
+        Cohort.program_id == program_id,
+        Cohort.institution_id == institution_id,
+    )).scalar_one_or_none()
+    if cohort is None or not scope_allows(
+        access, institution_id=institution_id, program_id=program_id,
+        cohort_id=cohort_id, required_roles={"technical_operator"},
+    ):
+        raise HTTPException(404, "Resource not found.")
+
+    rows = session.execute(
+        select(SupportPolicyRun).where(
+            SupportPolicyRun.institution_id == institution_id,
+            SupportPolicyRun.program_id == program_id,
+        ).order_by(SupportPolicyRun.started_at.desc()).limit(100)
+    ).scalars().all()
+
+    return {
+        "items": [
+            {
+                "id": str(row.id),
+                "program_id": str(row.program_id),
+                "refresh_run_id": str(row.refresh_run_id),
+                "configuration_id": str(row.configuration_id),
+                "configuration_revision": row.configuration_revision,
+                "status": row.status,
+                "evaluated_count": row.evaluated_count,
+                "affected_count": row.affected_count,
+                "result_summary": {
+                    key: value for key, value in (row.result_summary or {}).items()
+                    if key not in {"source_event_revision_ids", "policy_content_hash"}
+                },
+                "started_at": row.started_at.isoformat(),
+                "completed_at": row.completed_at.isoformat() if row.completed_at else None,
             }
             for row in rows
         ],
@@ -2893,23 +3041,32 @@ def list_connector_checkpoints_api(
 @router.get("/connector-monitoring/quarantine")
 def list_connector_quarantine_api(
     institution_id: UUID,
+    program_id: UUID,
+    cohort_id: UUID,
     session: Session = Depends(get_db),
     principal: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """List safe quarantine metadata; never return source payloads or event IDs."""
     access = _access(session, principal, institution_id)
-    if not scope_allows(
-        access,
-        institution_id=institution_id,
-        required_roles={"technical_operator"},
+    cohort = session.execute(select(Cohort.id).where(
+        Cohort.id == cohort_id,
+        Cohort.program_id == program_id,
+        Cohort.institution_id == institution_id,
+    )).scalar_one_or_none()
+    if cohort is None or not scope_allows(
+        access, institution_id=institution_id, program_id=program_id,
+        cohort_id=cohort_id, required_roles={"technical_operator"},
     ):
         raise HTTPException(404, "Resource not found.")
 
     rows = session.execute(
         select(ConnectorQuarantineRecord)
-        .where(ConnectorQuarantineRecord.institution_id == institution_id)
-        .order_by(ConnectorQuarantineRecord.created_at.desc())
-        .limit(100)
+        .join(Connector, Connector.id == ConnectorQuarantineRecord.connector_id)
+        .where(
+            ConnectorQuarantineRecord.institution_id == institution_id,
+            Connector.program_id == program_id,
+        )
+        .order_by(ConnectorQuarantineRecord.created_at.desc()).limit(100)
     ).scalars().all()
 
     return {
@@ -2922,9 +3079,7 @@ def list_connector_quarantine_api(
                 "reason_code": row.reason_code,
                 "payload_digest": row.payload_digest,
                 "status": row.status,
-                "replayed_at": (
-                    row.replayed_at.isoformat() if row.replayed_at else None
-                ),
+                "replayed_at": row.replayed_at.isoformat() if row.replayed_at else None,
                 "created_at": row.created_at.isoformat(),
             }
             for row in rows

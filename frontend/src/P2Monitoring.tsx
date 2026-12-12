@@ -3,11 +3,6 @@ import { getFreshAccessToken } from './keycloak'
 
 type Row = Record<string, unknown>
 type ListResponse = { items?: Row[]; count?: number }
-type MonitoringData = {
-  health: ListResponse
-  checkpoints: ListResponse
-  quarantine: ListResponse
-}
 
 function display(value: unknown): string {
   if (value === null || value === undefined || value === '') return '—'
@@ -15,17 +10,12 @@ function display(value: unknown): string {
   return String(value)
 }
 
-function RecordsTable({
-  title,
-  rows,
-  empty,
-}: {
+function RecordsTable({ title, rows, empty }: {
   title: string
   rows: Row[]
   empty: string
 }) {
   const columns = rows.length ? Object.keys(rows[0]) : []
-
   return (
     <section className="p1-panel">
       <div className="p2-section-heading">
@@ -35,17 +25,15 @@ function RecordsTable({
       {rows.length ? (
         <div className="p1-table-wrap">
           <table>
-            <thead>
-              <tr>{columns.map(key => (
-                <th key={key}>{key.replaceAll('_', ' ')}</th>
-              ))}</tr>
-            </thead>
+            <thead><tr>{columns.map(key =>
+              <th key={key}>{key.replaceAll('_', ' ')}</th>
+            )}</tr></thead>
             <tbody>
               {rows.map((row, index) => (
                 <tr key={String(row.id ?? row.connector_id ?? index)}>
-                  {columns.map(key => (
+                  {columns.map(key =>
                     <td key={key}>{display(row[key])}</td>
-                  ))}
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -56,52 +44,79 @@ function RecordsTable({
   )
 }
 
-export default function P2Monitoring({ institution }: { institution: string }) {
-  const [data, setData] = useState<MonitoringData | null>(null)
+export default function P2Monitoring({
+  institution, program, cohort,
+}: {
+  institution: string
+  program: string
+  cohort: string
+}) {
+  const [data, setData] = useState<Record<string, ListResponse> | null>(null)
   const [loading, setLoading] = useState(false)
+  const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const [lastLoaded, setLastLoaded] = useState('')
 
+  const [connectorKey, setConnectorKey] = useState('p2-synthetic-attendance')
+  const [connectorName, setConnectorName] = useState('P2 Synthetic Attendance Feed')
+  const [connectorId, setConnectorId] = useState('')
+  const [configurationId, setConfigurationId] = useState('')
+  const [revision, setRevision] = useState(1)
+  const [fixtureJson, setFixtureJson] = useState(() => JSON.stringify({
+    connector_key: 'p2-synthetic-attendance',
+    adapter: 'fixture',
+    synthetic_fixture: true,
+    field_mappings: {},
+    records: [],
+    watermark: 'p2-fixture-watermark-001',
+  }, null, 2))
+
+  const request = useCallback(async (
+    path: string,
+    method = 'GET',
+    body?: unknown,
+  ) => {
+    const token = await getFreshAccessToken()
+    const response = await fetch(`/api/v1/${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        'X-Request-ID': crypto.randomUUID(),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    })
+    const result = await response.json().catch(() => null)
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}: ${display(result?.detail ?? 'Request failed')}`)
+    }
+    return result
+  }, [])
+
   const load = useCallback(async () => {
-    if (!institution) {
-      setError('Select an authorized institution first.')
+    if (!institution || !program || !cohort) {
+      setError('Select an authorized institution, program and cohort first.')
       return
     }
-
     setLoading(true)
     setError('')
-
     try {
-      const token = await getFreshAccessToken()
-      const params = new URLSearchParams({ institution_id: institution })
-      const headers = {
-        Authorization: `Bearer ${token}`,
-        'X-Request-ID': crypto.randomUUID(),
-      }
-
-      const get = async (endpoint: string): Promise<ListResponse> => {
-        const response = await fetch(
-          `/api/v1/connector-monitoring/${endpoint}?${params}`,
-          { headers },
-        )
-        const body = await response.json().catch(() => null) as
-          (ListResponse & { detail?: unknown }) | null
-
-        if (!response.ok) {
-          throw new Error(
-            `HTTP ${response.status}: ${display(body?.detail ?? 'Request failed')}`,
-          )
-        }
-        return body ?? { items: [] }
-      }
-
-      const [health, checkpoints, quarantine] = await Promise.all([
-        get('health'),
-        get('checkpoints'),
-        get('quarantine'),
-      ])
-
-      setData({ health, checkpoints, quarantine })
+      const params = new URLSearchParams({
+        institution_id: institution,
+        program_id: program,
+        cohort_id: cohort,
+      })
+      const base = `connector-monitoring`
+      const [health, checkpoints, quarantine, policyRuns, refreshRuns] =
+        await Promise.all([
+          request(`${base}/health?${params}`),
+          request(`${base}/checkpoints?${params}`),
+          request(`${base}/quarantine?${params}`),
+          request(`${base}/policy-runs?${params}`),
+          request(`connector-refresh?institution_id=${encodeURIComponent(institution)}`),
+        ])
+      setData({ health, checkpoints, quarantine, policyRuns, refreshRuns })
       setLastLoaded(new Date().toLocaleString())
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to load monitoring data.')
@@ -109,18 +124,126 @@ export default function P2Monitoring({ institution }: { institution: string }) {
     } finally {
       setLoading(false)
     }
-  }, [institution])
+  }, [institution, program, cohort, request])
 
   useEffect(() => {
-    void Promise.resolve().then(load)
+    void load()
   }, [load])
 
-  const healthRows = data?.health.items ?? []
-  const checkpointRows = data?.checkpoints.items ?? []
-  const quarantineRows = data?.quarantine.items ?? []
+  async function registerConnector() {
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const result = await request('connectors', 'POST', {
+        institution_id: institution,
+        program_id: program,
+        connector_key: connectorKey.trim(),
+        name: connectorName.trim(),
+      })
+      setConnectorId(result.id)
+      setNotice(`Connector registered: ${result.id}`)
+      await load()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Connector registration failed.')
+    } finally {
+      setBusy(false)
+    }
+  }
 
-  const freshCount = healthRows.filter(row => row.status === 'fresh').length
-  const staleCount = healthRows.filter(row => row.status === 'stale').length
+  async function createConfiguration() {
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const content = JSON.parse(fixtureJson)
+      if (content.connector_key !== connectorKey.trim()) {
+        throw new Error('Configuration connector_key must match the registered connector key.')
+      }
+      if (content.adapter !== 'fixture' || content.synthetic_fixture !== true) {
+        throw new Error('Use the explicitly declared synthetic fixture adapter.')
+      }
+      const result = await request('configurations', 'POST', {
+        institution_id: institution,
+        program_id: program,
+        kind: 'connector',
+        content,
+        credential_binding: null,
+      })
+      setConfigurationId(result.id)
+      setRevision(result.revision)
+      setNotice(`Draft configuration created. ID: ${result.id}; revision: ${result.revision}`)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Configuration creation failed.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function testConfiguration() {
+    if (!configurationId) return
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const result = await request(
+        `configurations/${configurationId}/test`,
+        'POST',
+        { expected_revision: revision },
+      )
+      setNotice(`Configuration test: ${result.status}. Result: ${display(result.test_result)}`)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Configuration test failed.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function publishConfiguration() {
+    if (!configurationId) return
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const result = await request(
+        `configurations/${configurationId}/publish`,
+        'POST',
+        { expected_revision: revision },
+      )
+      setNotice(`Publication response: ${result.status}; published revision ${result.published_revision}`)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Configuration publication failed.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function queueRefresh() {
+    if (!connectorId) return
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const result = await request('connector-refresh', 'POST', {
+        institution_id: institution,
+        connector_id: connectorId,
+      })
+      setNotice(`Refresh request queued: ${result.id}. Status: ${result.status}. Queueing does not mean execution is complete.`)
+      await load()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Refresh request failed.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const health = data?.health.items ?? []
+  const checkpoints = data?.checkpoints.items ?? []
+  const quarantine = data?.quarantine.items ?? []
+  const policyRuns = data?.policyRuns.items ?? []
+  const refreshRuns = data?.refreshRuns.items ?? []
+  const freshCount = health.filter(row => row.status === 'fresh').length
+  const staleCount = health.filter(row => row.status === 'stale').length
 
   return (
     <div className="p2-monitoring">
@@ -128,69 +251,102 @@ export default function P2Monitoring({ institution }: { institution: string }) {
         <div className="p1-heading">
           <div>
             <span className="p1-kicker">PHASE P2 · CONNECTED ACADEMIC MONITORING</span>
-            <h2>Connector monitoring</h2>
+            <h2>Connector management and monitoring</h2>
             <p className="p1-muted">
-              Institution-scoped source freshness, synchronization checkpoints
-              and quarantined records.
+              Register a connector, configure a synthetic feed, test and publish
+              its revision, and request a refresh.
             </p>
           </div>
-          <button
-            className="p1-primary"
-            type="button"
-            onClick={() => void load()}
-            disabled={loading || !institution}
-          >
+          <button className="p1-primary" type="button"
+            onClick={() => void load()} disabled={loading || busy}>
             {loading ? 'Loading…' : 'Refresh monitoring'}
           </button>
         </div>
-
         {error && <div className="p1-error" role="alert">{error}</div>}
-
+        {notice && <div className="p1-notice" role="status">{notice}</div>}
         <div className="p2-metrics">
-          <div className="p1-metric">
-            <span>Connectors monitored</span>
-            <strong>{healthRows.length}</strong>
-          </div>
-          <div className="p1-metric">
-            <span>Fresh feeds</span>
-            <strong>{freshCount}</strong>
-          </div>
-          <div className="p1-metric">
-            <span>Stale feeds</span>
-            <strong>{staleCount}</strong>
-          </div>
-          <div className="p1-metric">
-            <span>Quarantined records</span>
-            <strong>{quarantineRows.length}</strong>
-          </div>
+          <div className="p1-metric"><span>Connectors monitored</span><strong>{health.length}</strong></div>
+          <div className="p1-metric"><span>Fresh feeds</span><strong>{freshCount}</strong></div>
+          <div className="p1-metric"><span>Stale feeds</span><strong>{staleCount}</strong></div>
+          <div className="p1-metric"><span>Quarantined records</span><strong>{quarantine.length}</strong></div>
+          <div className="p1-metric"><span>Policy evaluations</span><strong>{policyRuns.length}</strong></div>
         </div>
-
         <p className="p1-muted">
           {lastLoaded ? `Last loaded: ${lastLoaded}` : 'Monitoring data not loaded yet.'}
         </p>
-        <p className="p1-muted">
-          Freshness is reported by the backend. This screen does not trigger
-          synchronization or replay quarantined records.
-        </p>
       </section>
 
-      <RecordsTable
-        title="Feed health and synchronization"
-        rows={healthRows}
-        empty="No connector feed-health records are available."
-      />
+      <section className="p1-panel">
+        <h2>1. Register connector</h2>
+        <label>Connector key</label>
+        <input value={connectorKey} onChange={e => setConnectorKey(e.target.value)} />
+        <label>Connector name</label>
+        <input value={connectorName} onChange={e => setConnectorName(e.target.value)} />
+        <button className="p1-primary" type="button"
+          disabled={busy || !institution || !program || !connectorKey.trim() || !connectorName.trim()}
+          onClick={() => void registerConnector()}>
+          Register connector
+        </button>
+        {connectorId && <p className="p1-muted">Registered connector ID: {connectorId}</p>}
+      </section>
 
-      <RecordsTable
-        title="Synchronization checkpoints"
-        rows={checkpointRows}
-        empty="No saved synchronization checkpoints are available."
-      />
+      <section className="p1-panel">
+        <h2>2. Synthetic fixture configuration</h2>
+        <p className="p1-muted">
+          Edit the JSON. For a real sync demonstration, include a valid enrollment_id
+          or a mapped external_student_id, plus external_event_id, revision, kind,
+          occurred_at and provenance in each record.
+        </p>
+        <textarea rows={16} value={fixtureJson}
+          onChange={e => setFixtureJson(e.target.value)}
+          spellCheck={false} />
+        <button className="p1-primary" type="button"
+          disabled={busy || !connectorId}
+          onClick={() => void createConfiguration()}>
+          Create configuration draft
+        </button>
+        {configurationId && (
+          <p className="p1-muted">
+            Configuration: {configurationId}; revision: {revision}
+          </p>
+        )}
+        <div className="p1-heading-actions">
+          <button className="p1-secondary" type="button"
+            disabled={busy || !configurationId}
+            onClick={() => void testConfiguration()}>
+            Test configuration
+          </button>
+          <button className="p1-primary" type="button"
+            disabled={busy || !configurationId}
+            onClick={() => void publishConfiguration()}>
+            Publish tested revision
+          </button>
+        </div>
+      </section>
 
-      <RecordsTable
-        title="Quarantine review"
-        rows={quarantineRows}
-        empty="No quarantined records are available."
-      />
+      <section className="p1-panel">
+        <h2>3. Synchronization</h2>
+        <p className="p1-muted">
+          A refresh request is queued. Check the run history below for its actual
+          execution status and any failure code.
+        </p>
+        <button className="p1-primary" type="button"
+          disabled={busy || !connectorId}
+          onClick={() => void queueRefresh()}>
+          Queue connector refresh
+        </button>
+      </section>
+
+      <RecordsTable title="Feed health and synchronization" rows={health}
+        empty="No connector feed-health records are available." />
+      <RecordsTable title="Synchronization checkpoints" rows={checkpoints}
+        empty="No saved synchronization checkpoints are available." />
+      <RecordsTable title="Quarantine review" rows={quarantine}
+        empty="No quarantined records are available." />
+      <RecordsTable title="Cohort policy evaluations" rows={policyRuns}
+        empty="No policy evaluations have been recorded for this institution." />
+      <RecordsTable title="Connector refresh run history" rows={refreshRuns}
+        empty="No connector refresh requests are recorded." />
     </div>
   )
 }

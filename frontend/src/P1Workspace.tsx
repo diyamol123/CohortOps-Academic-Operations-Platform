@@ -373,7 +373,7 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
 
       <main>
         {tab === 'monitoring' ? (
-          <P2Monitoring institution={institution} />
+          <P2Monitoring institution={institution} program={program} cohort={cohort} />
         ) : <>
         <section className="p1-panel">
           <div className="p1-heading">

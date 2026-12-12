@@ -1,0 +1,12 @@
+============================= test session starts ==============================
+platform linux -- Python 3.11.18, pytest-9.2.0, pluggy-1.7.0 -- /usr/local/bin/python3.11
+cachedir: .pytest_cache
+rootdir: /app
+plugins: anyio-4.16.0, langsmith-0.16.2
+collecting ... collected 3 items
+
+backend/tests/test_c02_controls.py::test_connector_worker_fails_closed_without_published_configuration PASSED [ 33%]
+backend/tests/test_c02_controls.py::test_connector_worker_stops_on_ambiguous_identity_without_advancing_checkpoint PASSED [ 66%]
+backend/tests/test_connector_monitoring_api.py::test_monitoring_health_calculates_effective_freshness PASSED [100%]
+
+============================== 3 passed in 0.31s ===============================
