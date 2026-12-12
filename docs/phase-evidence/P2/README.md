@@ -3,9 +3,9 @@
 ## Baseline and feeder
 
 - P1 closure commit: `e16c66eb0c2ff50e2c976f54a9179ea8cd016396`
-- P1 reviewed Repomix: `../CohortOps-P1-Final-Reviewed-Source.xml`
+- P1 reviewed Repomix: `CohortOps-P1-Final-Reviewed-Source.xml` (retained in the assessment workspace; not included in this repository).
 - P1 Repomix SHA-256:
-  `438390ccc0135a4089d480291d5fde7ff496de305a093f87b09a22e4a21d29ce`
+  `4bced1fa9c739b598ccd852b85ec67d9d86396e0a4a61d067c6c9195ae9f079a`
 - P2 implementation branch: `p2-policy-integration-20261205`
 - P2 implementation commit at start of final validation: `b161575`
 
