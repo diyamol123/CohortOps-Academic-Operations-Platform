@@ -80,7 +80,7 @@ Maintainer review and formal P2 closure decision are pending.
 ## Final source bundle
 
 - Bundle: `CohortOps-P2-Policy-Integration-Final-Reviewed-Source.xml`
-- SHA-256: `d9363e0f70d5cfd586751504e10c69f7a72cdf714b9dbd2264ac82d5c6afe2be`
+- SHA-256: `6a5385bdd293b1c238a1e45e26b619bbe21a9801cb83db1f7a0b2f4fc74ce3de`
 - Source branch: `p2-policy-integration-20261205`
 - Implementation baseline commit: `b161575c8a3f639ef8cdfefadcf3dbc33661ae09`
 - Generated: 2026-12-12
