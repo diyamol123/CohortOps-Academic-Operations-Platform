@@ -80,9 +80,10 @@ Maintainer review and formal P2 closure decision are pending.
 ## Final source bundle
 
 - Bundle: `CohortOps-P2-Policy-Integration-Final-Reviewed-Source.xml`
-- SHA-256: `6a5385bdd293b1c238a1e45e26b619bbe21a9801cb83db1f7a0b2f4fc74ce3de`
+- SHA-256: `438390ccc0135a4089d480291d5fde7ff496de305a093f87b09a22e4a21d29ce`
 - Source branch: `p2-policy-integration-20261205`
 - Implementation baseline commit: `b161575c8a3f639ef8cdfefadcf3dbc33661ae09`
 - Generated: 2026-12-12
 - Live connector demonstration: pending approved configuration_administrator access.
-- Formal P1 closure and P2 maintainer decision: pending.
+- Formal P1 closure: ACCEPTED by maintainer (P1 documentation reconciliation). Reference: https://github.com/FDE-Projects-Infocreon/CohortOps-Academic-Operations-Learner-Success-Platform/discussions/2#discussioncomment-20154591
+- P2 maintainer review and formal closure decision: pending.
