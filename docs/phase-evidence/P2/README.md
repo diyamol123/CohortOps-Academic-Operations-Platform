@@ -75,11 +75,13 @@ Maintainer review and formal P2 closure decision are pending.
 ## Final source bundle
 
 - Bundle: `CohortOps-P2-Policy-Integration-Final-Reviewed-Source-20261215.xml`
-- SHA-256: `287efa3dea4183c264a9b17dd472895fc90be6851cf52c3d894865a66a1e4f5e`
+- SHA-256: `cb0666ea393820a15a172f02f33ed24f786081eb8947fe04aa4089b3bc8868ae`
 - Source branch: `p2-policy-integration-20261205`
+
+- Latest source commit: `e12e661`
 - Implementation baseline commit: `b161575c8a3f639ef8cdfefadcf3dbc33661ae09`
-- Generated: 2026-12-15 at 22:56 IST
-- Bundle includes 196 files, 709,765 tokens and Git diffs (8,502 tokens).
+- Generated: 2026-12-15 at 23:02 IST
+- Bundle includes 190 files, 318,402 tokens and 1,395,426 characters.
 - Three authenticated P2 monitoring screenshots are included under `docs/phase-evidence/P2/screenshots/`.
 - Live technical acceptance: synchronization, policy evaluation, replay and stale classification demonstrated.
 - Formal P1 closure: ACCEPTED by maintainer.
