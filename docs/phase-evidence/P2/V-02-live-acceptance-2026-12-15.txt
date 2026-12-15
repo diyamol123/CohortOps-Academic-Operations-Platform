@@ -1,0 +1,140 @@
+P2 LIVE ACCEPTANCE EVIDENCE
+Date: 2026-12-15
+Environment: Local CohortOps application with Keycloak
+
+1. CONNECTOR SYNCHRONIZATION
+
+Original synthetic attendance connector:
+28891295-6515-4683-9027-fdc0b57af3ae
+
+Published configuration:
+f564634e-204d-4e85-a4cf-812d2f1a376c
+Revision: 1
+
+Refresh run:
+9821f1e7-6aa7-4102-89ba-be82bbf34561
+
+Worker result:
+status=succeeded
+records_seen=1
+records_created=1
+records_updated=0
+records_quarantined=0
+
+Persisted event:
+495ca690-579a-455d-ba1e-7360e4d8116f
+
+Attendance rate: 82.50
+Provenance records the connector key and configuration revision.
+
+2. LIVE POLICY EVALUATION
+
+Published policy configuration:
+08b6f503-cf05-4c76-bc29-79a6713df848
+Revision: 1
+
+Policy evaluation run:
+1a86da6f-db2e-4fe7-bc5a-0ce21293399e
+
+Result:
+status=completed
+evaluated_count=1
+affected_count=0
+cases_created=0
+
+The event had attendance_rate=82.5 and
+missed_submissions=2. It was evaluated and did not meet
+the configured priority decision conditions.
+
+3. LIVE REPLAY
+
+Replay verification connector:
+29b27482-0aa8-4deb-b73f-42b221b96ae4
+
+Published configuration:
+485c8263-2252-4be4-b035-bd1aeb2e76c9
+Revision: 1
+
+First refresh:
+c41d31bb-3002-4107-86e5-cfcdc2b3674b
+
+Replay refresh:
+f5948039-3600-42e7-b6d5-d51467ac4915
+
+Both worker executions succeeded.
+The replay returned records_seen=1 and records_created=0.
+The checkpoint advanced to watermark:
+p2-replay-watermark-002
+
+No duplicate event was created and no record was quarantined.
+
+4. LIVE FEED FRESHNESS CLASSIFICATION
+
+Authenticated monitoring health API returned HTTP 200.
+
+For the replay verification connector, the freshness threshold
+was temporarily reduced to 1 second for a controlled stale-status
+check. The API classified the feed as stale.
+
+The original freshness threshold of 86400 seconds was restored.
+The restoration was verified.
+
+This demonstrates stale classification through the monitoring
+API. It is not evidence of a naturally stopped external source.
+
+5. AUTOMATED VALIDATION
+
+Focused mapping and ingestion tests: 2 passed.
+Focused fail-closed, ambiguous identity and freshness tests: 3 passed.
+git diff --check: passed with no output.
+
+6. LIMITATIONS AND REVIEW
+
+These live operations establish technical acceptance evidence
+for synchronization, policy evaluation, replay and stale
+classification in the local environment.
+
+They do not independently establish that all identity
+provisioning approvals or maintainer authorization requirements
+have been satisfied.
+
+No bootstrap was re-enabled and no authorization checks were
+bypassed.
+
+Formal P2 maintainer review and closure decision remain pending.
+
+7. CASE-CREATION AND REPLAY INTEGRATION TEST
+
+Test:
+backend/tests/test_c02_controls.py::test_connector_worker_successfully_ingests_event
+
+Execution:
+docker compose -f docker-compose.yml -f docker-compose.keycloak.yml exec -T backend pytest -q backend/tests/test_c02_controls.py::test_connector_worker_successfully_ingests_event
+
+Result: 1 passed in 0.23s.
+
+The isolated automated integration test verified:
+- An eligible synthetic learner event was evaluated.
+- One support case was created.
+- One case_created event was recorded.
+- Replaying the same source revision created no duplicate event or case.
+- The active case count remained one.
+
+This is automated test evidence using isolated fixture data,
+not a live case created for the P2 institution.
+
+
+8. FINAL BUILD VALIDATION
+
+Full backend test suite:
+241 passed.
+
+Frontend production build:
+npm run build — passed (TypeScript compilation and Vite build).
+
+Git whitespace validation:
+git diff --check — passed.
+git diff --cached --check — passed.
+
+These results establish local automated and build validation.
+They do not replace maintainer approval or formal P2 closure.

@@ -583,6 +583,7 @@ def test_connector_registration_requires_configuration_administrator(
             institution_id=institution_id
         ).one()
         grant.role = "configuration_administrator"
+        grant.cohort_id = None
 
     response = client.post(
         "/api/v1/connectors",

@@ -11,7 +11,7 @@
 
 ## Validation results
 
-- Full backend suite: `232 passed in 1.91s`
+- Full backend suite: `241 passed`
 - Command:
   `docker compose -f docker-compose.yml -f docker-compose.keycloak.yml exec backend pytest backend/tests -q`
 - Frontend production build: PASS (`tsc -b && vite build`)
@@ -27,11 +27,13 @@ Evidence: `V-02.1-V-02.2-test-evidence.txt`
 
 ### V-02.2 — Synchronization, replay and case effect
 
-Automated tests passed. The connector worker ingests normalized events, binds evaluation to the published policy version, creates the intended case effect, and does not duplicate the effect on replay.
+Automated tests passed. The connector worker ingests normalized events, binds evaluation to the published policy version, creates the intended case effect, and does not duplicate the effect on replay. The replay-specific worker test performs a second refresh with the exact same source revision and verifies zero newly created records, zero policy evaluations, zero affected records, zero newly created cases, and one remaining active case.
 
 Evidence:
 - `V-02.1-V-02.2-test-evidence.txt`
-- `V-02.2-sync-replay-case-evidence.txt`
+- `V-02.2-sync-replay-case-evidence.txt` — `test_connector_worker_successfully_ingests_event` passed (1 passed).
+
+Automated replay validation is established. Live authenticated connector synchronization and replay were also demonstrated on 2026-12-15; see `V-02-live-acceptance-2026-12-15.txt`.
 
 ### V-02.3 — Ambiguous identity and stale coverage
 
@@ -39,39 +41,33 @@ Automated checks passed for ambiguous identity handling, checkpoint preservation
 
 Evidence: `V-02.3-test-evidence.txt`
 
-**Live demonstration remains pending:** a physical stopped-feed demonstration and dashboard screenshot have not yet been captured.
+**Remaining live evidence:**
+
+- Authenticated dashboard and audit screenshots.
+- A naturally stopped external-feed demonstration, if required by approved acceptance criteria.
+- A live authenticated case-effect demonstration, if required by approved acceptance criteria.
+- Formal P2 maintainer review and closure decision.
 
 ## Runtime and authorization limitation
 
-The local application and authenticated workspace were started. The demo
-identity has active `program_owner` and `technical_operator` grants for the
-Learner Success Programme. The P2 monitoring endpoints are available to that
-identity, but the selected demo programme currently has no registered
-connectors, configurations, feed-health records, checkpoints or quarantine
-records. Consequently, the monitoring dashboard correctly displays zero
-records.
+The local application and Keycloak server are running. The latest Keycloak user-list check for the `cohortops` realm returned zero users. No live Keycloak account has therefore been verified for the approved target subject.
 
-The connector-registration API is implemented and requires a scoped
-`configuration_administrator` grant. The demo identity does not currently
-have that role. A separate service identity has an institution-wide
-`access_administrator` grant, but the standard access service does not allow
-`configuration_administrator` to be delegated. The current API exposes only
-an access-grant preview endpoint; it does not expose grant creation or
-privileged provisioning.
+A one-time demo bootstrap utility and six focused passing tests exist in the local working tree, but are excluded from this documentation commit pending maintainer verification of identity provisioning and approval. The utility remains disabled; no bootstrap grant has been created.
 
-No authorization checks were bypassed and no direct database grant was
-inserted.
+Identity governance remains unresolved:
 
-**Operational impact:** live connector registration, synchronization and
-stale-feed demonstration remain pending because the demo institution has no
-approved configuration-administrator provisioning path.
+- The approved operator identity exists in the application database with issuer `urn:cohortops:local-demo-service` and subject `p2-access-administrator`.
+- No matching `p2-access-administrator` user was found in the Keycloak `cohortops` realm.
+- The target database identity is active and its stored issuer matches the configured realm issuer. However, the `cohortops` realm currently returns zero users, so its corresponding live Keycloak account has not been verified.
+- The configured runtime issuer is `http://localhost:8180/realms/cohortops`.
 
-**Owner:** authorized institution administrator / project maintainer.
+No database identity or grant was manually modified. No authorization checks were bypassed.
 
-**Closure condition:** establish an approved, audited provisioning path for
-the scoped `configuration_administrator` role; register a synthetic demo
-connector and publish its tested configuration; then capture connector
-configuration, synchronization/replay and visibly stale-feed evidence.
+**Operational impact:** Live synchronization, policy evaluation, replay and stale classification have been demonstrated. Remaining evidence includes authenticated screenshots, a naturally stopped-feed demonstration, and a live authenticated case-effect demonstration if required by approved criteria.
+
+**Owner:** Authorized institution administrator / project maintainer.
+
+**Closure condition:** Obtain maintainer confirmation of the approved identity provisioning route, verify both identities, complete any remaining approved acceptance evidence, and obtain formal P2 review.
 
 ## Review status
 
@@ -80,10 +76,123 @@ Maintainer review and formal P2 closure decision are pending.
 ## Final source bundle
 
 - Bundle: `CohortOps-P2-Policy-Integration-Final-Reviewed-Source.xml`
-- SHA-256: `438390ccc0135a4089d480291d5fde7ff496de305a093f87b09a22e4a21d29ce`
+- SHA-256: `Previous bundle superseded; regenerate after final source and documentation updates`
 - Source branch: `p2-policy-integration-20261205`
 - Implementation baseline commit: `b161575c8a3f639ef8cdfefadcf3dbc33661ae09`
-- Generated: 2026-12-12
-- Live connector demonstration: pending approved configuration_administrator access.
+- Previous bundle generated: 2026-12-12; fresh final bundle pending
+- Live technical acceptance: synchronization, policy evaluation, replay and stale classification demonstrated; remaining evidence and formal review are documented in the December 15 evidence file.
 - Formal P1 closure: ACCEPTED by maintainer (P1 documentation reconciliation). Reference: https://github.com/FDE-Projects-Infocreon/CohortOps-Academic-Operations-Learner-Success-Platform/discussions/2#discussioncomment-20154591
 - P2 maintainer review and formal closure decision: pending.
+
+
+## Latest live identity verification — 2026-12-13
+
+The following read-only checks were performed against the running local environment:
+
+- Keycloak realm `cohortops` is enabled.
+- Client `cohortops-frontend` is enabled.
+- The Keycloak user listing for `cohortops` returned zero users.
+- The operator database identity is active, with subject
+  `p2-access-administrator` and the existing `access_administrator` grant.
+  Its issuer remains `urn:cohortops:local-demo-service`.
+- The target database identity is active, with its expected subject and
+  configured realm issuer `http://localhost:8180/realms/cohortops`.
+- The target's existing `program_owner` and `technical_operator` grants
+  remain active and unchanged.
+- The recovery service's expected issuer was verified against the exact
+  plain-text URL.
+- Backend health check returned healthy.
+
+No Keycloak users were created. No identity issuer was changed, no grants
+were modified, and no identity recovery operation was executed.
+
+**Current blocker:** Original approved Keycloak account provisioning details
+and a P2 maintainer approval reference are still required. Live authenticated
+connector acceptance remains blocked until the authorized accounts are
+restored and verified.
+
+## Live authenticated acceptance — 2026-12-15
+
+The following live checks were completed in the running local application.
+
+### Connector synchronization
+
+The published synthetic attendance connector configuration was executed successfully.
+
+- Refresh run: `9821f1e7-6aa7-4102-89ba-be82bbf34561`
+- Result: `succeeded`
+- Records seen: 1
+- Records created: 1
+- Records updated: 0
+- Records quarantined: 0
+- Persisted attendance rate: 82.50
+- Configuration revision: 1
+- Event provenance includes connector key `p2-synthetic-attendance`.
+
+### Live policy evaluation
+
+A separate synthetic fixture supplied an attendance event with attendance rate 82.5 and missed submissions 2.
+
+- Policy run: `1a86da6f-db2e-4fe7-bc5a-0ce21293399e`
+- Status: `completed`
+- Evaluated count: 1
+- Affected count: 0
+- Cases created: 0
+- Missing attendance data: 0
+- Missing missed-submission data: 0
+
+The event was evaluated against published policy revision 1. No support case was expected because the attendance rate did not meet the priority threshold.
+
+### Live replay and idempotency
+
+A separate replay-verification connector was synchronized twice.
+
+- Connector: `29b27482-0aa8-4deb-b73f-42b221b96ae4`
+- First refresh: `c41d31bb-3002-4107-86e5-cfcdc2b3674b`
+- Replay refresh: `f5948039-3600-42e7-b6d5-d51467ac4915`
+- Both refreshes succeeded.
+- First refresh created one event.
+- Replay created zero additional events.
+- Checkpoint advanced to `p2-replay-watermark-002`.
+
+This demonstrates successful live replay without duplicate event creation.
+
+### Live stale-feed demonstration
+
+The authenticated connector-monitoring health endpoint returned HTTP 200.
+
+For a controlled stale-feed demonstration, the replay connector's freshness threshold was temporarily set to one second. The health response then reported that connector as `stale`.
+
+The original freshness threshold of 86400 seconds was restored afterward and verified by a read-only database check.
+
+### Acceptance classification
+
+Live synchronization, policy evaluation, replay/idempotency and stale-feed behavior were demonstrated successfully.
+
+No claim is made that screenshots were captured. The identity-provisioning approval question under P2-GAP-001 and formal P2 maintainer closure remain separate review items.
+
+## Live acceptance update — 2026-12-15
+
+Additional authenticated live acceptance evidence is recorded in
+`V-02-live-acceptance-2026-12-15.txt`.
+
+The local application demonstrated:
+
+- Successful synthetic connector synchronization.
+- Successful evaluation of one attendance event against the published policy.
+- Successful replay with zero duplicate records and an advanced checkpoint.
+- Stale-feed classification through the authenticated monitoring API.
+  The freshness threshold was temporarily reduced for this controlled
+  check and restored to 86400 seconds afterwards.
+
+The focused automated validation checks also passed:
+2 mapping/ingestion tests and 3 fail-closed/identity/freshness tests.
+`git diff --check` passed.
+
+These results update the earlier statement that all live acceptance
+was pending. They do not establish a naturally stopped external feed,
+nor do they replace the required screenshots and formal review.
+
+GAP-001 identity provisioning and approval requirements remain
+subject to maintainer verification. Formal P2 maintainer review and
+closure decision remain pending.
