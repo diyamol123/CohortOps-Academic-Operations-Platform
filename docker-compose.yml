@@ -22,6 +22,9 @@ services:
       PYTHONUNBUFFERED: "1"
       APP_ENV: ${APP_ENV:-docker}
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      OIDC_ISSUER: "http://localhost:8180/realms/cohortops"
+      OIDC_AUDIENCE: "cohortops-frontend"
+      OIDC_JWKS_URL: "http://host.docker.internal:8180/realms/cohortops/protocol/openid-connect/certs"
     ports:
       - "${BACKEND_PORT:-8001}:8000"
     depends_on:

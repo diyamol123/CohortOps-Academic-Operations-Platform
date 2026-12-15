@@ -16,6 +16,7 @@ services:
     environment:
       OIDC_ISSUER: "http://localhost:8180/realms/cohortops"
       OIDC_AUDIENCE: "cohortops-frontend"
+      P2_DEMO_BOOTSTRAP_ENABLED: "false"
       OIDC_JWKS_URL: "http://host.docker.internal:8180/realms/cohortops/protocol/openid-connect/certs"
 
 volumes:

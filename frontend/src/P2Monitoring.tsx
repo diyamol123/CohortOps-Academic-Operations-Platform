@@ -59,16 +59,32 @@ export default function P2Monitoring({
   const [lastLoaded, setLastLoaded] = useState('')
 
   const [connectorKey, setConnectorKey] = useState('p2-synthetic-attendance')
-  const [connectorName, setConnectorName] = useState('P2 Synthetic Attendance Feed')
   const [connectorId, setConnectorId] = useState('')
+  const [connectors, setConnectors] = useState<Row[]>([])
   const [configurationId, setConfigurationId] = useState('')
   const [revision, setRevision] = useState(1)
   const [fixtureJson, setFixtureJson] = useState(() => JSON.stringify({
     connector_key: 'p2-synthetic-attendance',
     adapter: 'fixture',
     synthetic_fixture: true,
-    field_mappings: {},
-    records: [],
+    field_mappings: {
+      enrollment_id: 'enrollment_id',
+      external_event_id: 'external_event_id',
+      revision: 'revision',
+      kind: 'kind',
+      occurred_at: 'occurred_at',
+      attendance_rate: 'attendance_rate',
+      provenance: 'provenance',
+    },
+    records: [{
+      enrollment_id: '77c2e06c-83d1-58f3-9783-3d7c5eb17ba1',
+      external_event_id: 'fixture:p2-attendance-001',
+      revision: 1,
+      kind: 'attendance',
+      occurred_at: '2026-12-15T09:00:00Z',
+      attendance_rate: 82.5,
+      provenance: { source: 'synthetic_fixture' },
+    }],
     watermark: 'p2-fixture-watermark-001',
   }, null, 2))
 
@@ -108,14 +124,31 @@ export default function P2Monitoring({
         cohort_id: cohort,
       })
       const base = `connector-monitoring`
-      const [health, checkpoints, quarantine, policyRuns, refreshRuns] =
+      const [health, checkpoints, quarantine, policyRuns, refreshRuns, connectorResult] =
         await Promise.all([
           request(`${base}/health?${params}`),
           request(`${base}/checkpoints?${params}`),
           request(`${base}/quarantine?${params}`),
           request(`${base}/policy-runs?${params}`),
-          request(`connector-refresh?institution_id=${encodeURIComponent(institution)}`),
+          request(
+            `connector-refresh?institution_id=${encodeURIComponent(institution)}&program_id=${encodeURIComponent(program)}&cohort_id=${encodeURIComponent(cohort)}`,
+          ),
+          request(`connectors?institution_id=${encodeURIComponent(institution)}&program_id=${encodeURIComponent(program)}`),
         ])
+      const availableConnectors: Row[] = Array.isArray(connectorResult?.items)
+        ? connectorResult.items
+        : []
+      setConnectors(availableConnectors)
+      const selectedConnector =
+        availableConnectors.find(item => item.connector_key === 'p2-synthetic-attendance') ??
+        availableConnectors.find(item => item.status === 'active')
+      if (selectedConnector) {
+        setConnectorId(String(selectedConnector.id ?? ''))
+        setConnectorKey(String(selectedConnector.connector_key ?? ''))
+      } else {
+        setConnectorId('')
+        setConnectorKey('')
+      }
       setData({ health, checkpoints, quarantine, policyRuns, refreshRuns })
       setLastLoaded(new Date().toLocaleString())
     } catch (e) {
@@ -129,27 +162,6 @@ export default function P2Monitoring({
   useEffect(() => {
     void load()
   }, [load])
-
-  async function registerConnector() {
-    setBusy(true)
-    setError('')
-    setNotice('')
-    try {
-      const result = await request('connectors', 'POST', {
-        institution_id: institution,
-        program_id: program,
-        connector_key: connectorKey.trim(),
-        name: connectorName.trim(),
-      })
-      setConnectorId(result.id)
-      setNotice(`Connector registered: ${result.id}`)
-      await load()
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Connector registration failed.')
-    } finally {
-      setBusy(false)
-    }
-  }
 
   async function createConfiguration() {
     setBusy(true)
@@ -277,17 +289,46 @@ export default function P2Monitoring({
       </section>
 
       <section className="p1-panel">
-        <h2>1. Register connector</h2>
-        <label>Connector key</label>
-        <input value={connectorKey} onChange={e => setConnectorKey(e.target.value)} />
-        <label>Connector name</label>
-        <input value={connectorName} onChange={e => setConnectorName(e.target.value)} />
-        <button className="p1-primary" type="button"
-          disabled={busy || !institution || !program || !connectorKey.trim() || !connectorName.trim()}
-          onClick={() => void registerConnector()}>
-          Register connector
-        </button>
-        {connectorId && <p className="p1-muted">Registered connector ID: {connectorId}</p>}
+        <h2>1. Select existing connector</h2>
+        <label htmlFor="p2-connector-select">Connector</label>
+        <select
+          id="p2-connector-select"
+          value={connectorId}
+          disabled={busy || loading}
+          onChange={e => {
+            const selected = connectors.find(item => String(item.id) === e.target.value)
+            if (!selected) return
+            const key = String(selected.connector_key ?? '')
+            setConnectorId(String(selected.id ?? ''))
+            setConnectorKey(key)
+            setConfigurationId('')
+            setRevision(1)
+            setFixtureJson(current => {
+              try {
+                const content = JSON.parse(current)
+                content.connector_key = key
+                return JSON.stringify(content, null, 2)
+              } catch {
+                return current
+              }
+            })
+            setNotice(`Selected connector: ${String(selected.name ?? key)}`)
+          }}
+        >
+          <option value="">Select a connector</option>
+          {connectors.map(item => (
+            <option key={String(item.id)} value={String(item.id)}>
+              {String(item.name ?? item.connector_key ?? item.id)}
+              {' — '}{String(item.status ?? 'unknown')}
+            </option>
+          ))}
+        </select>
+        {connectorId && (
+          <p className="p1-muted">
+            Selected connector ID: {connectorId}
+            {' · Key: '}{connectorKey}
+          </p>
+        )}
       </section>
 
       <section className="p1-panel">

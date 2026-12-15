@@ -67,7 +67,7 @@ def monitoring_api_context():
                 institution_id=institution_id,
                 user_id=user_id,
                 program_id=program_id,
-                cohort_id=cohort_id,
+                cohort_id=None,
                 role="technical_operator",
                 status="active",
                 revision=1,
@@ -513,6 +513,20 @@ def test_policy_runs_endpoint_returns_scoped_results(monitoring_api_context):
         assert "source_event_revision_ids" not in response.text
         assert "private-hash" not in response.text
         assert "other-institution-secret" not in response.text
+
+        refresh_response = client.get(
+            "/api/v1/connector-refresh",
+            params={
+                "institution_id": str(institution_id),
+                "program_id": str(program_id),
+                "cohort_id": str(cohort_id),
+            },
+        )
+        assert refresh_response.status_code == 200, refresh_response.text
+        refresh_body = refresh_response.json()
+        assert refresh_body["count"] == 1
+        assert refresh_body["items"][0]["id"] == str(refresh_run_id)
+        assert refresh_body["items"][0]["connector_id"] == str(connector_id)
 
     finally:
         with factory.begin() as session:

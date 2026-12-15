@@ -43,7 +43,6 @@ Evidence: `V-02.3-test-evidence.txt`
 
 **Remaining live evidence:**
 
-- Authenticated dashboard and audit screenshots.
 - A naturally stopped external-feed demonstration, if required by approved acceptance criteria.
 - A live authenticated case-effect demonstration, if required by approved acceptance criteria.
 - Formal P2 maintainer review and closure decision.
@@ -63,7 +62,7 @@ Identity governance remains unresolved:
 
 No database identity or grant was manually modified. No authorization checks were bypassed.
 
-**Operational impact:** Live synchronization, policy evaluation, replay and stale classification have been demonstrated. Remaining evidence includes authenticated screenshots, a naturally stopped-feed demonstration, and a live authenticated case-effect demonstration if required by approved criteria.
+**Operational impact:** Live synchronization, policy evaluation, replay and stale classification have been demonstrated. Three authenticated P2 monitoring screenshots are stored in `screenshots/`, covering the dashboard, feed health, synchronization checkpoints, policy evaluations and refresh history. Remaining conditional evidence includes a naturally stopped-feed demonstration and a live authenticated case-effect demonstration if required by approved criteria.
 
 **Owner:** Authorized institution administrator / project maintainer.
 
@@ -75,15 +74,16 @@ Maintainer review and formal P2 closure decision are pending.
 
 ## Final source bundle
 
-- Bundle: `CohortOps-P2-Policy-Integration-Final-Reviewed-Source.xml`
-- SHA-256: `Previous bundle superseded; regenerate after final source and documentation updates`
+- Bundle: `CohortOps-P2-Policy-Integration-Final-Reviewed-Source-20261215.xml`
+- SHA-256: `287efa3dea4183c264a9b17dd472895fc90be6851cf52c3d894865a66a1e4f5e`
 - Source branch: `p2-policy-integration-20261205`
 - Implementation baseline commit: `b161575c8a3f639ef8cdfefadcf3dbc33661ae09`
-- Previous bundle generated: 2026-12-12; fresh final bundle pending
-- Live technical acceptance: synchronization, policy evaluation, replay and stale classification demonstrated; remaining evidence and formal review are documented in the December 15 evidence file.
-- Formal P1 closure: ACCEPTED by maintainer (P1 documentation reconciliation). Reference: https://github.com/FDE-Projects-Infocreon/CohortOps-Academic-Operations-Learner-Success-Platform/discussions/2#discussioncomment-20154591
+- Generated: 2026-12-15 at 22:56 IST
+- Bundle includes 196 files, 709,765 tokens and Git diffs (8,502 tokens).
+- Three authenticated P2 monitoring screenshots are included under `docs/phase-evidence/P2/screenshots/`.
+- Live technical acceptance: synchronization, policy evaluation, replay and stale classification demonstrated.
+- Formal P1 closure: ACCEPTED by maintainer.
 - P2 maintainer review and formal closure decision: pending.
-
 
 ## Latest live identity verification — 2026-12-13
 
@@ -107,9 +107,11 @@ No Keycloak users were created. No identity issuer was changed, no grants
 were modified, and no identity recovery operation was executed.
 
 **Current blocker:** Original approved Keycloak account provisioning details
-and a P2 maintainer approval reference are still required. Live authenticated
-connector acceptance remains blocked until the authorized accounts are
-restored and verified.
+and a P2 maintainer approval reference are still required. These identity
+governance requirements remain open for formal closure. Authenticated local
+connector synchronization, policy evaluation, replay and stale-feed
+classification were subsequently demonstrated on 2026-12-15, as documented
+below. No identity recovery or bootstrap was performed.
 
 ## Live authenticated acceptance — 2026-12-15
 
@@ -169,7 +171,7 @@ The original freshness threshold of 86400 seconds was restored afterward and ver
 
 Live synchronization, policy evaluation, replay/idempotency and stale-feed behavior were demonstrated successfully.
 
-No claim is made that screenshots were captured. The identity-provisioning approval question under P2-GAP-001 and formal P2 maintainer closure remain separate review items.
+Three authenticated P2 monitoring screenshots were captured on 2026-12-15 and are stored in `screenshots/`, covering the dashboard, feed health, synchronization checkpoints, policy evaluations and refresh history. The identity-provisioning approval question under P2-GAP-001 and formal P2 maintainer closure remain separate review items.
 
 ## Live acceptance update — 2026-12-15
 
@@ -191,7 +193,7 @@ The focused automated validation checks also passed:
 
 These results update the earlier statement that all live acceptance
 was pending. They do not establish a naturally stopped external feed,
-nor do they replace the required screenshots and formal review.
+nor do they replace any conditionally required natural stopped-feed or live case-effect demonstration, or formal review.
 
 GAP-001 identity provisioning and approval requirements remain
 subject to maintainer verification. Formal P2 maintainer review and

@@ -93,3 +93,8 @@ __all__.extend([
     "ConnectorFeedHealth",
     "SupportPolicyRun",
 ])
+
+from backend.app.models.identity_recovery import IdentityRecoveryEvent
+__all__.append("IdentityRecoveryEvent")
+
+from backend.app.models.c02_controls import QuotaPolicyBootstrapEvent

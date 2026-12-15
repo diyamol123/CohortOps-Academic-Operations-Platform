@@ -177,3 +177,49 @@ def test_authenticated_admin_cannot_preview_outside_delegated_team(grant_api_con
     )
 
     assert response.status_code == 404
+
+
+def test_authenticated_admin_can_create_program_level_operator_grant(
+    grant_api_context,
+):
+    client, context = grant_api_context
+
+    # This administrator is scoped to the program, not to a team.
+    with context["factory"].begin() as session:
+        admin_grant = session.query(AccessGrant).filter_by(
+            institution_id=context["institution_id"],
+            user_id=context["admin_id"],
+            role="access_administrator",
+            status="active",
+        ).one()
+        admin_grant.team_id = None
+
+    payload = {
+        "institution_id": str(context["institution_id"]),
+        "user_id": str(context["target_id"]),
+        "role": "technical_operator",
+        "program_id": str(context["program_id"]),
+        "cohort_id": None,
+        "team_id": None,
+        "reason": "Approved program-level connector operations",
+    }
+    response = client.post("/api/v1/access-grants", json=payload)
+    assert response.status_code == 201, response.text
+    result = response.json()
+    assert result["status"] == "active"
+
+    with context["factory"]() as session:
+        grant = session.get(AccessGrant, result["id"])
+        assert grant is not None
+        assert grant.user_id == context["target_id"]
+        assert grant.role == "technical_operator"
+        assert grant.program_id == context["program_id"]
+        assert grant.cohort_id is None
+        assert grant.team_id is None
+
+        event = session.query(AccessGrantEvent).filter_by(
+            grant_id=grant.id,
+            action="granted",
+        ).one()
+        assert event.actor_id == context["admin_id"]
+        assert event.new_role == "technical_operator"

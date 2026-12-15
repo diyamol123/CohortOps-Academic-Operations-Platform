@@ -282,3 +282,30 @@ class IdentityReconciliationProposal(Base):
             name="ck_identity_proposal_status",
         ),
     )
+
+
+class QuotaPolicyBootstrapEvent(Base):
+    """Immutable audit history for restricted demo quota provisioning."""
+
+    __tablename__ = "quota_policy_bootstrap_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    institution_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("institutions.id"), nullable=False)
+    policy_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("workload_quota_policies.id"), nullable=False)
+    actor_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("user_identities.id"), nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    action: Mapped[str] = mapped_column(String(30), nullable=False)
+    old_max_units: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    new_max_units: Mapped[int] = mapped_column(Integer, nullable=False)
+    old_window_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    new_window_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    old_enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    new_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    correlation_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    reason: Mapped[str] = mapped_column(String(1000), nullable=False)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utc_now)
+
+    __table_args__ = (
+        UniqueConstraint("policy_id", "revision", name="uq_quota_bootstrap_event_policy_revision"),
+        CheckConstraint("revision > 0", name="ck_quota_bootstrap_event_revision"),
+    )

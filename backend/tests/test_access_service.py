@@ -538,3 +538,210 @@ def test_preview_rejects_existing_identical_grant(access_context):
                 program_id=context["program"],
                 team_id="team-a",
             )
+
+
+
+
+def _configure_demo_bootstrap_test(context, monkeypatch):
+    import backend.app.services.demo_configuration_bootstrap as bootstrap
+    from backend.app.security.oidc import AuthenticatedPrincipal
+
+    monkeypatch.setattr(bootstrap, "ALLOWED_ACTOR_ID", context["admin"])
+    monkeypatch.setattr(bootstrap, "ALLOWED_TARGET_ID", context["target"])
+    monkeypatch.setattr(bootstrap, "ALLOWED_INSTITUTION_ID", context["institution"])
+    monkeypatch.setattr(bootstrap, "ALLOWED_PROGRAM_ID", context["program"])
+    monkeypatch.setattr(
+        bootstrap, "ALLOWED_TARGET_ISSUER", "https://test-issuer.example"
+    )
+    monkeypatch.setattr(
+        bootstrap, "ALLOWED_TARGET_SUBJECT", f"target-{context['target']}"
+    )
+    monkeypatch.setattr(bootstrap, "_require_demo_environment", lambda: None)
+
+    principal = AuthenticatedPrincipal(
+        user_id=context["admin"],
+        issuer="https://test-issuer.example",
+        subject=f"admin-{context['admin']}",
+    )
+    return bootstrap, principal
+
+
+def _give_programme_wide_test_authority(context):
+    with context["factory"].begin() as session:
+        grant = session.execute(
+            select(AccessGrant).where(
+                AccessGrant.user_id == context["admin"],
+                AccessGrant.role == "access_administrator",
+            )
+        ).scalar_one()
+        grant.team_id = None
+
+
+def test_demo_bootstrap_creates_scoped_grant_and_audit_event(
+    access_context, monkeypatch
+):
+    context = access_context
+    bootstrap, principal = _configure_demo_bootstrap_test(
+        context, monkeypatch
+    )
+    _give_programme_wide_test_authority(context)
+
+    with context["factory"]() as session:
+        grant_id, created = (
+            bootstrap.provision_demo_configuration_administrator(
+                session,
+                principal=principal,
+                reason="Approved synthetic P2 demonstration provisioning",
+            )
+        )
+
+    assert created is True
+
+    with context["factory"]() as session:
+        grant = session.get(AccessGrant, grant_id)
+        event = session.execute(
+            select(AccessGrantEvent).where(
+                AccessGrantEvent.grant_id == grant_id
+            )
+        ).scalar_one()
+
+        assert grant.role == "configuration_administrator"
+        assert grant.status == "active"
+        assert grant.program_id == context["program"]
+        assert grant.cohort_id is None
+        assert grant.team_id is None
+        assert event.action == "granted"
+        assert event.actor_id == context["admin"]
+        assert event.new_role == "configuration_administrator"
+
+
+def test_demo_bootstrap_is_idempotent(access_context, monkeypatch):
+    context = access_context
+    bootstrap, principal = _configure_demo_bootstrap_test(
+        context, monkeypatch
+    )
+    _give_programme_wide_test_authority(context)
+
+    with context["factory"]() as session:
+        first_id, first_created = (
+            bootstrap.provision_demo_configuration_administrator(
+                session,
+                principal=principal,
+                reason="Idempotency test",
+            )
+        )
+
+    with context["factory"]() as session:
+        second_id, second_created = (
+            bootstrap.provision_demo_configuration_administrator(
+                session,
+                principal=principal,
+                reason="Idempotency test",
+            )
+        )
+
+    assert first_id == second_id
+    assert first_created is True
+    assert second_created is False
+
+
+def test_demo_bootstrap_rejects_team_scoped_administrator(
+    access_context, monkeypatch
+):
+    context = access_context
+    bootstrap, principal = _configure_demo_bootstrap_test(
+        context, monkeypatch
+    )
+
+    with context["factory"]() as session:
+        with pytest.raises(AccessDenied):
+            bootstrap.provision_demo_configuration_administrator(
+                session,
+                principal=principal,
+                reason="Must reject narrower authority",
+            )
+
+
+def test_demo_bootstrap_rejects_unauthorized_operator(
+    access_context, monkeypatch
+):
+    context = access_context
+    bootstrap, principal = _configure_demo_bootstrap_test(
+        context, monkeypatch
+    )
+
+    from backend.app.security.oidc import AuthenticatedPrincipal
+
+    unauthorized = AuthenticatedPrincipal(
+        user_id=context["outsider"],
+        issuer="https://test-issuer.example",
+        subject=f"outsider-{context['outsider']}",
+    )
+
+    with context["factory"]() as session:
+        with pytest.raises(AccessDenied):
+            bootstrap.provision_demo_configuration_administrator(
+                session,
+                principal=unauthorized,
+                reason="Unauthorized operator must be rejected",
+            )
+
+
+def test_demo_bootstrap_revocation_is_audited(
+    access_context, monkeypatch
+):
+    context = access_context
+    bootstrap, principal = _configure_demo_bootstrap_test(
+        context, monkeypatch
+    )
+    _give_programme_wide_test_authority(context)
+
+    with context["factory"]() as session:
+        grant_id, created = (
+            bootstrap.provision_demo_configuration_administrator(
+                session,
+                principal=principal,
+                reason="Provision for revocation test",
+            )
+        )
+
+    assert created is True
+
+    with context["factory"]() as session:
+        revoked_id, revision = (
+            bootstrap.revoke_demo_configuration_administrator(
+                session,
+                principal=principal,
+                expected_revision=1,
+                reason="Revocation test",
+            )
+        )
+
+    assert revoked_id == grant_id
+    assert revision == 2
+
+    with context["factory"]() as session:
+        grant = session.get(AccessGrant, grant_id)
+        events = session.execute(
+            select(AccessGrantEvent)
+            .where(AccessGrantEvent.grant_id == grant_id)
+            .order_by(AccessGrantEvent.revision)
+        ).scalars().all()
+
+        assert grant.status == "revoked"
+        assert grant.revision == 2
+        assert len(events) == 2
+        assert events[0].action == "granted"
+        assert events[1].action == "revoked"
+        assert events[1].actor_id == context["admin"]
+
+
+def test_demo_bootstrap_environment_guard_rejects_disabled_flag(
+    monkeypatch,
+):
+    import backend.app.services.demo_configuration_bootstrap as bootstrap
+
+    monkeypatch.setenv("P2_DEMO_BOOTSTRAP_ENABLED", "false")
+
+    with pytest.raises(AccessDenied, match="disabled"):
+        bootstrap._require_demo_environment()

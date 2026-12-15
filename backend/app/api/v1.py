@@ -58,6 +58,7 @@ from backend.app.services.access_service import (
     AccessDenied,
     AccessValidationError,
     preview_access_grant,
+    create_access_grant,
 )
 
 from backend.app.services.proposal_approval_service import (
@@ -2341,6 +2342,46 @@ def create_configuration_api(
         _configuration_error(session, error)
 
 
+@router.get("/connectors")
+def list_connectors_api(
+    institution_id: UUID,
+    program_id: UUID,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    access = _access(session, principal, institution_id)
+    if not scope_allows(
+        access,
+        institution_id=institution_id,
+        program_id=program_id,
+        required_roles={"technical_operator", "configuration_administrator"},
+    ):
+        raise HTTPException(404, "Resource not found.")
+
+    connectors = session.execute(
+        select(Connector)
+        .where(
+            Connector.institution_id == institution_id,
+            Connector.program_id == program_id,
+        )
+        .order_by(Connector.name, Connector.id)
+    ).scalars().all()
+
+    items = [
+        {
+            "id": str(item.id),
+            "institution_id": str(item.institution_id),
+            "program_id": str(item.program_id),
+            "connector_key": item.connector_key,
+            "name": item.name,
+            "status": item.status,
+            "revision": item.revision,
+        }
+        for item in connectors
+    ]
+    return {"items": items, "count": len(items)}
+
+
 @router.post("/connectors", status_code=201)
 def create_connector_api(
     payload: ConnectorCreate,
@@ -2691,24 +2732,39 @@ def request_connector_refresh_api(
 @router.get("/connector-refresh")
 def list_connector_refresh_runs(
     institution_id: UUID,
+    program_id: UUID,
+    cohort_id: UUID,
     session: Session = Depends(get_db),
     principal: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     access = _access(session, principal, institution_id)
-    if not scope_allows(
+    cohort = session.execute(
+        select(Cohort.id).where(
+            Cohort.id == cohort_id,
+            Cohort.program_id == program_id,
+            Cohort.institution_id == institution_id,
+        )
+    ).scalar_one_or_none()
+
+    if cohort is None or not scope_allows(
         access,
         institution_id=institution_id,
+        program_id=program_id,
+        cohort_id=cohort_id,
         required_roles={"technical_operator"},
     ):
         raise HTTPException(404, "Resource not found.")
 
     rows = session.execute(
         select(ConnectorRefreshRun)
-        .where(ConnectorRefreshRun.institution_id == institution_id)
+        .join(Connector, Connector.id == ConnectorRefreshRun.connector_id)
+        .where(
+            ConnectorRefreshRun.institution_id == institution_id,
+            Connector.program_id == program_id,
+        )
         .order_by(ConnectorRefreshRun.created_at.desc())
         .limit(100)
     ).scalars().all()
-
     return {
         "items": [
             {
@@ -2839,6 +2895,9 @@ def preview_access_grant_api(
     """Preview the target's grants after a proposed delegated grant."""
 
     try:
+        # Authentication may have opened an implicit read transaction.
+        # Close it before the grant service starts its own transaction.
+        session.rollback()
         return preview_access_grant(
             session,
             actor_id=principal.user_id,
@@ -2850,6 +2909,35 @@ def preview_access_grant_api(
             team_id=payload.team_id,
             reason=payload.reason,
         )
+    except AccessDenied:
+        raise HTTPException(404, "Resource not found.")
+    except AccessValidationError as error:
+        raise HTTPException(422, str(error))
+
+
+@router.post("/access-grants", status_code=201)
+def create_access_grant_api(
+    payload: AccessGrantPreviewCommand,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    """Create a delegated access grant with authorization and audit logging."""
+    try:
+        # Authentication may have opened an implicit read transaction.
+        # Close it before the grant service starts its own transaction.
+        session.rollback()
+        grant_id = create_access_grant(
+            session,
+            actor_id=principal.user_id,
+            institution_id=payload.institution_id,
+            user_id=payload.user_id,
+            role=payload.role,
+            program_id=payload.program_id,
+            cohort_id=payload.cohort_id,
+            team_id=payload.team_id,
+            reason=payload.reason,
+        )
+        return {"id": str(grant_id), "status": "active"}
     except AccessDenied:
         raise HTTPException(404, "Resource not found.")
     except AccessValidationError as error:
@@ -2873,7 +2961,7 @@ def list_connector_feed_health_api(
     )).scalar_one_or_none()
     if cohort is None or not scope_allows(
         access, institution_id=institution_id, program_id=program_id,
-        cohort_id=cohort_id, required_roles={"technical_operator"},
+        cohort_id=None, required_roles={"technical_operator"},
     ):
         raise HTTPException(404, "Resource not found.")
 
@@ -2942,7 +3030,7 @@ def list_connector_checkpoints_api(
         access,
         institution_id=institution_id,
         program_id=program_id,
-        cohort_id=cohort_id,
+        cohort_id=None,
         required_roles={"technical_operator"},
     ):
         raise HTTPException(404, "Resource not found.")
@@ -3003,7 +3091,7 @@ def list_support_policy_runs_api(
     )).scalar_one_or_none()
     if cohort is None or not scope_allows(
         access, institution_id=institution_id, program_id=program_id,
-        cohort_id=cohort_id, required_roles={"technical_operator"},
+        cohort_id=None, required_roles={"technical_operator"},
     ):
         raise HTTPException(404, "Resource not found.")
 
@@ -3055,7 +3143,7 @@ def list_connector_quarantine_api(
     )).scalar_one_or_none()
     if cohort is None or not scope_allows(
         access, institution_id=institution_id, program_id=program_id,
-        cohort_id=cohort_id, required_roles={"technical_operator"},
+        cohort_id=None, required_roles={"technical_operator"},
     ):
         raise HTTPException(404, "Resource not found.")
 
