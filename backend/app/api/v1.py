@@ -2750,7 +2750,7 @@ def list_connector_refresh_runs(
         access,
         institution_id=institution_id,
         program_id=program_id,
-        cohort_id=cohort_id,
+        cohort_id=None,
         required_roles={"technical_operator"},
     ):
         raise HTTPException(404, "Resource not found.")

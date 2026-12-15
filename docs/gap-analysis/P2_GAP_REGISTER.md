@@ -7,35 +7,62 @@ Originating phase: P2 — Connected Academic Monitoring and Cohort Operations
 - Branch: `p2-policy-integration-20261205`
 - Reviewed implementation baseline: `b161575c8a3f639ef8cdfefadcf3dbc33661ae09`
 - Latest documentation correction: `8d56e65`
-- Status: Implementation submitted; live acceptance and formal closure pending.
+- Status: C01 and C02 corrections implemented and verified; C03 evidence consolidated; final submission and formal maintainer review pending.
+
+
+## C01 — Refresh-history authorization
+
+- Required correction: Authorization must match the programme-wide scope of the refresh-history records returned.
+- Implementation: Refresh-history authorization now requires programme-level technical-operator access rather than cohort-restricted access.
+- Regression evidence: `backend/tests/test_connector_monitoring_api.py::test_connector_refresh_rejects_cohort_restricted_operator`.
+- Validation: Included in the full backend test suite.
+- Decision: Correction implemented; regression validation passed.
+
+## C02 — Temporary Keycloak browser hook
+
+- Required correction: Remove temporary browser exposure of the Keycloak object.
+- Implementation: `window.__p2Keycloak` exposure removed from `frontend/src/keycloak.ts`.
+- Validation: Frontend TypeScript and production build passed.
+- Decision: Correction implemented; build passed.
+
+## C03 — Consolidated synthetic acceptance
+
+- Evidence: `docs/phase-evidence/P2/C03-consolidated-synthetic-acceptance-2026-12-16.md`.
+- Automated case-effect test: `backend/tests/test_c02_controls.py::test_connector_worker_successfully_ingests_event`.
+- Verified: Policy threshold, one affected enrollment, one created support case, cohort mean attendance rate of 73.75, associated case event, and replay with zero additional records or cases.
+- Separate stale-feed test: `backend/tests/test_c02_controls.py::test_connector_worker_fails_closed_without_published_configuration`.
+- Verified: Failed refresh, stale feed classification, preserved `known-good-watermark`, and preserved previous successful timestamp.
+- Live evidence: `docs/phase-evidence/P2/V-02-live-acceptance-2026-12-15.txt`.
+- Boundary: Automated case creation and stale-feed preservation are separate test executions. Live case creation and a naturally stopped external feed are not claimed.
+- Decision: Consolidated evidence recorded; formal acceptance remains subject to maintainer review.
+
 
 ## P2-GAP-001 — Scoped configuration administrator provisioning
 
 - Originating phase: P2.
 - Expected behavior: An authorized administrator must be able to provision a dedicated demo identity with `configuration_administrator` access restricted to the synthetic demo institution and Learner Success Programme.
-- Current implementation: A one-time, auditable demo bootstrap utility and six focused passing tests exist in the local working tree. They are excluded from this documentation commit pending maintainer verification of identity provisioning and approval. The utility remains disabled.
-- Evidence: The bootstrap utility and focused tests are local working-tree artifacts excluded from this commit. Maintainer approval for the narrow demo bootstrap approach remains unverified.
-- Governance impact: Authenticated live connector operations have now been demonstrated in the local environment. However, the approved identity provisioning route, Keycloak account correspondence and P2 maintainer approval reference remain unverified. The operator database identity retains its synthetic issuer. No issuer or grants were changed.
-- Classification: Maintainer-dependent identity provisioning and approval verification.
-- Recommended correction: Obtain the approved identity provisioning details and P2 maintainer approval reference. Restore or provision identities only through the maintainer-approved process. Verify their subjects and issuer claims, then perform audited recovery and scoped bootstrap only after authorization checks pass. Keep the bootstrap disabled until then.
-- Decision: Utility implementation and focused tests complete; bootstrap remains disabled. Obtain maintainer confirmation of the approved identity and provisioning route before any recovery or bootstrap execution. No authorization bypass, role weakening or direct database grant permitted.
+- Current implementation: A narrowly scoped, auditable bootstrap utility and six focused tests exist in the local working tree. The utility remains disabled and is excluded from the correction submission.
+- Approval: The December 16 maintainer decision approves the narrowly scoped bootstrap utility and synthetic Keycloak environment recovery within the stated boundaries. No further approval is required for those approved actions.
+- Recovery evidence: Master-realm administrator console access was recovered using a temporary administrator. The original `admin` account was restored and the temporary account deleted.
+- Limitation: Master-realm console recovery does not provision a `cohortops` realm user. Exact cohortops Keycloak username-to-database-identity correspondence and authenticated live-demo scope remain unverified.
+- Governance impact: Existing target database grants were not changed. No production identity provisioning or authorization bypass is claimed.
+- Classification: Identity reconciliation and production qualification limitation.
+- Recommended correction: Retain identity reconciliation and production qualification evidence; do not broaden P2 into a general administration framework.
+- Decision: Keep the bootstrap utility disabled. Document identity reconciliation, provisioning dependencies and production qualification requirements.
 
 ## P2-GAP-002 — Live connector acceptance evidence
 
 - Originating phase: P2.
 - Expected behavior: Demonstrate a registered synthetic connector, tested and published configuration, synchronization, replay behavior, intended case effect, and visibly stale feed state through the authenticated application.
-- Current implementation: Automated validation has passed. Live authenticated demonstrations have also established synthetic connector synchronization, published configuration use, one policy evaluation, replay without duplicate ingestion, and stale-feed classification through the monitoring API. Detailed run identifiers and results are recorded in `V-02-live-acceptance-2026-12-15.txt`.
-- Evidence:
-  - `V-02.1-V-02.2-test-evidence.txt`
-  - `V-02.2-sync-replay-case-evidence.txt`
-  - `V-02.3-test-evidence.txt`
-  - `docs/phase-evidence/P2/README.md`
-
-  - `docs/phase-evidence/P2/V-02-live-acceptance-2026-12-15.txt`
-- Operational impact: Core live synchronization, policy evaluation, replay and API freshness classification have been demonstrated. Authenticated dashboard screenshots and a naturally stopped external feed demonstration remain outstanding. Automated case creation and replay behavior are verified by the isolated integration test; a live authenticated case-effect demonstration remains outstanding if required by the approved acceptance criteria.
-- Classification: Live technical acceptance partially demonstrated; remaining evidence and review requirements are open. Identity governance under P2-GAP-001 remains a separate dependency for formal closure.
-- Recommended correction: Capture authenticated dashboard and audit screenshots; perform a naturally stopped-feed demonstration if required by the approved acceptance criteria; verify and document the intended case-effect scenario; retain the live evidence file and obtain maintainer review.
-- Decision: Partially demonstrated. Close only after remaining screenshots, case-effect/stopped-feed requirements and maintainer review are addressed.
+- Live evidence: `V-02-live-acceptance-2026-12-15.txt` records synthetic connector synchronization, published configuration use, one policy evaluation, replay without duplicate ingestion, and stale-feed classification through the monitoring API.
+- Additional evidence: `docs/phase-evidence/P2/C03-consolidated-synthetic-acceptance-2026-12-16.md`.
+- Automated case effect: The synthetic integration test verifies the policy threshold, affected enrollment, support-case creation, cohort metric reconciliation and replay without duplicate case creation.
+- Stale-feed evidence: A separate automated test verifies fail-closed behavior and preservation of the last valid checkpoint and previous successful timestamp.
+- Operational impact: Live synchronization, policy evaluation, replay and controlled API freshness classification have been demonstrated. Automated case creation and stale-feed checkpoint preservation are established in separate test executions.
+- Limitations: Live case creation, a naturally stopped external feed, exact live identity-to-scope correspondence and complete authenticated dashboard screenshot evidence are not established.
+- Classification: Live technical acceptance demonstrated with remaining evidence and review limitations.
+- Recommended correction: Retain the consolidated evidence and distinguish automated synthetic behavior from live demonstrations. Do not claim unverified live behavior.
+- Decision: Evidence consolidated; formal maintainer review remains pending.
 
 ## P2-GAP-003 — Replay-specific evidence clarity
 
@@ -72,22 +99,22 @@ The supplied test outputs establish:
 These automated and live results do not replace outstanding screenshot evidence, any remaining approved acceptance criteria, or the formal maintainer closure decision.
 
 
-## Latest live identity verification — 2026-12-13
+## Identity verification and recovery record — 2026-12-16
 
-Read-only verification confirms that the `cohortops` realm and
-`cohortops-frontend` client are enabled, but the realm currently returns
-zero users.
+- The `cohortops` realm and `cohortops-frontend` client were previously verified enabled; the realm had zero users at the time of the December 13 read-only verification.
+- The December 13 identity observations are historical and do not describe the later master-realm administrator recovery.
+- A temporary master-realm recovery administrator was created, used and deleted.
+- The original master-realm `admin` account was restored.
+- No `cohortops` realm user was provisioned through this recovery.
+- The target database identity and its existing grants were not modified during master-realm administrator recovery.
+- This recovery does not establish a cohortops realm operator identity or its correspondence to a database subject.
+- The narrow bootstrap utility remains disabled.
+- Production identity qualification remains an accepted limitation requiring separate evidence.
 
-The operator database identity remains active with its original synthetic
-issuer. The target database identity remains active with the expected
-plain-text realm issuer. Its existing `program_owner` and
-`technical_operator` grants remain active.
+## Scope reconciliation — additional local artifacts
 
-The recovery service's expected issuer matches the configured realm URL.
-No identity recovery or grant modification has been performed.
-
-**P2-GAP-001 remains open:** approved Keycloak account provisioning details
-and a maintainer approval reference are required before any identity recovery
-or bootstrap execution. Live technical acceptance under P2-GAP-002 has been
-partially demonstrated; its remaining evidence and review requirements are
-tracked independently.
+- Local working-tree artifacts include an access-grant creation API, quota bootstrap audit model and related migrations/services.
+- Their purpose, approval boundary, migration implications and inclusion in the approved P2 scope require explicit reconciliation against authoritative phase materials.
+- The December 16 approval for the narrowly scoped bootstrap utility and synthetic Keycloak recovery is not blanket approval for every additional endpoint, model or migration.
+- These additional artifacts are not included in the limited correction submission.
+- No broader administration framework or additional product scope is being undertaken.

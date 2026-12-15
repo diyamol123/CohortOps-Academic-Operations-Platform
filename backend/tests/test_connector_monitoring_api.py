@@ -563,6 +563,30 @@ def test_policy_runs_endpoint_returns_scoped_results(monitoring_api_context):
             ).delete(synchronize_session=False)
 
 
+def test_connector_refresh_rejects_cohort_restricted_operator(
+    monitoring_api_context,
+):
+    client, institution_id, program_id, cohort_id = monitoring_api_context
+    factory = get_session_factory()
+
+    with factory.begin() as session:
+        grant = session.query(AccessGrant).filter_by(
+            institution_id=institution_id
+        ).one()
+        grant.cohort_id = cohort_id
+
+    response = client.get(
+        "/api/v1/connector-refresh",
+        params={
+            "institution_id": str(institution_id),
+            "program_id": str(program_id),
+            "cohort_id": str(cohort_id),
+        },
+    )
+
+    assert response.status_code == 404, response.text
+
+
 def test_policy_runs_endpoint_rejects_non_technical_operator(
     monitoring_api_context,
 ):

@@ -45,8 +45,3 @@ export function logoutKeycloak() {
     redirectUri: window.location.origin,
   })
 }
-
-// Temporary P2 bootstrap access for the authenticated browser session.
-if (typeof window !== 'undefined') {
-  (window as Window & { __p2Keycloak?: typeof keycloak }).__p2Keycloak = keycloak;
-}

@@ -51,7 +51,7 @@ Evidence: `V-02.3-test-evidence.txt`
 
 The local application and Keycloak server are running. The latest Keycloak user-list check for the `cohortops` realm returned zero users. No live Keycloak account has therefore been verified for the approved target subject.
 
-A one-time demo bootstrap utility and six focused passing tests exist in the local working tree, but are excluded from this documentation commit pending maintainer verification of identity provisioning and approval. The utility remains disabled; no bootstrap grant has been created.
+A narrowly scoped demo bootstrap utility and six focused passing tests exist in the local working tree and remain excluded from the correction submission. The December 16 maintainer decision approves the narrow bootstrap approach and synthetic Keycloak environment recovery within its stated boundaries. The utility remains disabled.
 
 Identity governance remains unresolved:
 
@@ -66,7 +66,7 @@ No database identity or grant was manually modified. No authorization checks wer
 
 **Owner:** Authorized institution administrator / project maintainer.
 
-**Closure condition:** Obtain maintainer confirmation of the approved identity provisioning route, verify both identities, complete any remaining approved acceptance evidence, and obtain formal P2 review.
+**Closure condition:** Retain identity reconciliation and production qualification evidence, address any remaining approved acceptance criteria, and obtain formal P2 review.
 
 ## Review status
 
@@ -105,15 +105,22 @@ The following read-only checks were performed against the running local environm
   plain-text URL.
 - Backend health check returned healthy.
 
-No Keycloak users were created. No identity issuer was changed, no grants
-were modified, and no identity recovery operation was executed.
+The statements above record the read-only identity verification performed
+on 2026-12-13. They are a historical snapshot, not a record of the later
+administrator recovery.
 
-**Current blocker:** Original approved Keycloak account provisioning details
-and a P2 maintainer approval reference are still required. These identity
-governance requirements remain open for formal closure. Authenticated local
-connector synchronization, policy evaluation, replay and stale-feed
-classification were subsequently demonstrated on 2026-12-15, as documented
-below. No identity recovery or bootstrap was performed.
+On 2026-12-16, master-realm administrator console access was recovered
+using a temporary administrator. The original `admin` account was
+restored and the temporary recovery account was deleted. No `cohortops`
+realm user was provisioned. No target database identity issuer or grant
+was changed.
+
+**Remaining identity limitation:** Exact `cohortops` Keycloak
+username-to-database-identity correspondence and production identity
+qualification remain unverified. The December 16 maintainer decision
+approves the narrowly scoped bootstrap utility and synthetic Keycloak
+recovery within its stated boundaries. The bootstrap utility remains
+disabled.
 
 ## Live authenticated acceptance — 2026-12-15
 
@@ -173,7 +180,7 @@ The original freshness threshold of 86400 seconds was restored afterward and ver
 
 Live synchronization, policy evaluation, replay/idempotency and stale-feed behavior were demonstrated successfully.
 
-Three authenticated P2 monitoring screenshots were captured on 2026-12-15 and are stored in `screenshots/`, covering the dashboard, feed health, synchronization checkpoints, policy evaluations and refresh history. The identity-provisioning approval question under P2-GAP-001 and formal P2 maintainer closure remain separate review items.
+Three authenticated P2 monitoring screenshots were captured on 2026-12-15 and are stored in `screenshots/`, covering the dashboard, feed health, synchronization checkpoints, policy evaluations and refresh history. Identity reconciliation and production qualification under P2-GAP-001 and formal P2 maintainer closure remain separate review items.
 
 ## Live acceptance update — 2026-12-15
 
@@ -197,6 +204,52 @@ These results update the earlier statement that all live acceptance
 was pending. They do not establish a naturally stopped external feed,
 nor do they replace any conditionally required natural stopped-feed or live case-effect demonstration, or formal review.
 
-GAP-001 identity provisioning and approval requirements remain
-subject to maintainer verification. Formal P2 maintainer review and
+GAP-001 identity reconciliation and production qualification remain open; the narrow bootstrap and recovery approval is recorded. Formal P2 maintainer review and
 closure decision remain pending.
+
+## Final correction and C03 evidence update — 2026-12-16
+
+Maintainer decision: P2 is substantially complete, with limited final
+corrections required.
+
+C01 — Refresh-history authorization:
+Programme-wide refresh records now require programme-level authorization.
+A negative regression test covers a cohort-restricted operator.
+
+C02 — Temporary Keycloak browser hook:
+The temporary window.__p2Keycloak exposure has been removed.
+Frontend production build validation passed.
+
+C03 — Consolidated synthetic acceptance:
+See C03-consolidated-synthetic-acceptance-2026-12-16.md.
+Automated synthetic evidence verifies policy-triggered case creation,
+cohort metric reconciliation, replay without duplicate case creation,
+and preservation of the last valid checkpoint during a separate
+stale-feed failure test.
+
+The automated case-effect and stale-feed tests are separate executions.
+Live acceptance evidence remains in V-02-live-acceptance-2026-12-15.txt.
+Live case creation, natural external feed stoppage, and exact
+cohortops identity-to-scope correspondence are not claimed.
+
+The December 16 maintainer decision approves narrowly scoped demo
+bootstrap and synthetic Keycloak recovery within its stated boundaries.
+The bootstrap utility remains disabled. Master-realm administrator
+recovery does not establish a cohortops realm operator identity.
+
+C01 and C02 corrections are implemented. C03 evidence is consolidated.
+P2 formal acceptance and closure remain subject to maintainer review.
+
+
+## Final correction status — 2026-12-16
+
+- C01 refresh-history authorization correction implemented; cohort-restricted operator negative test included.
+- C02 temporary `window.__p2Keycloak` browser exposure removed; frontend production build passed.
+- C03 automated synthetic case creation, cohort metric reconciliation, replay idempotency and separate stale-feed checkpoint preservation consolidated in `C03-consolidated-synthetic-acceptance-2026-12-16.md`.
+- Full backend suite: 241 passed.
+- Frontend TypeScript and production build: passed.
+- `git diff --check`: passed.
+- Narrow bootstrap/recovery approval recorded; bootstrap utility remains disabled.
+- Live case creation, natural external feed stoppage, exact cohortops identity-to-scope correspondence and production identity qualification are not claimed.
+- The December 15 Repomix metadata above is historical and is superseded only when the fresh final source bundle is generated and verified.
+- Formal P2 acceptance and closure remain subject to maintainer review.
