@@ -49,9 +49,9 @@ Evidence: `V-02.3-test-evidence.txt`
 
 ## Runtime and authorization limitation
 
-The local application and Keycloak server are running. The latest Keycloak user-list check for the `cohortops` realm returned zero users. No live Keycloak account has therefore been verified for the approved target subject.
+The local application and Keycloak server are running. The December 13 read-only Keycloak user-list check for the `cohortops` realm returned zero users. The subsequent December 16 master-realm recovery restored administrator console access but did not provision a `cohortops` realm user. No live Keycloak account has therefore been verified for the approved target subject.
 
-A narrowly scoped demo bootstrap utility and six focused passing tests exist in the local working tree and remain excluded from the correction submission. The December 16 maintainer decision approves the narrow bootstrap approach and synthetic Keycloak environment recovery within its stated boundaries. The utility remains disabled.
+The narrowly scoped demo-configuration bootstrap utility, identity-recovery service, audit model and supporting migrations are committed in source commit `9d7a6e069f6c1229f058a1f51b693cad0efae202`. The access/bootstrap test group passed 23 tests, and the full backend suite passed 241 tests. The December 16 maintainer decision approves the narrow bootstrap approach and synthetic Keycloak environment recovery within its stated boundaries. The utility remains disabled; source inclusion does not establish production qualification or approval for broader administrative functionality.
 
 Identity governance remains unresolved:
 
@@ -68,28 +68,35 @@ No database identity or grant was manually modified. No authorization checks wer
 
 **Closure condition:** Retain identity reconciliation and production qualification evidence, address any remaining approved acceptance criteria, and obtain formal P2 review.
 
+## Current source and closure status
+
+- Latest committed source before final documentation reconciliation: `9d7a6e069f6c1229f058a1f51b693cad0efae202`.
+- The identity-recovery and demo-bootstrap supporting files are present in that commit.
+- The bootstrap utility remains disabled; no `cohortops` realm user was provisioned by master-realm recovery.
+- The final sanitized Repomix bundle must be regenerated after the final documentation commit. Its SHA-256 will be recorded in the external closure handoff so the bundle does not contain a self-referential hash.
+
 ## Review status
 
 Maintainer review and formal P2 closure decision are pending.
 
-## Final source bundle
+## Historical source bundle — superseded
 
-- Bundle: `CohortOps-P2-Policy-Integration-Final-Reviewed-Source-20261215.xml`
+- Historical bundle: `CohortOps-P2-Policy-Integration-Final-Reviewed-Source-20261215.xml`
 - SHA-256: `cb0666ea393820a15a172f02f33ed24f786081eb8947fe04aa4089b3bc8868ae`
 - Source branch: `p2-policy-integration-20261205`
 
-- Latest source commit: `e12e661`
+- Historical source commit: `e12e661`
 - Implementation baseline commit: `b161575c8a3f639ef8cdfefadcf3dbc33661ae09`
 - Generated: 2026-12-15 at 23:02 IST
-- Bundle includes 190 files, 318,402 tokens and 1,395,426 characters.
+- Historical bundle included 190 files, 318,402 tokens and 1,395,426 characters. These figures do not describe the final closure bundle.
 - Three authenticated P2 monitoring screenshots are included under `docs/phase-evidence/P2/screenshots/`.
 - Live technical acceptance: synchronization, policy evaluation, replay and stale classification demonstrated.
 - Formal P1 closure: ACCEPTED by maintainer.
 - P2 maintainer review and formal closure decision: pending.
 
-## Latest live identity verification — 2026-12-13
+## Historical read-only identity verification — 2026-12-13
 
-The following read-only checks were performed against the running local environment:
+The following checks record the read-only identity state observed on December 13, before the December 16 master-realm administrator recovery. They do not represent a post-recovery Keycloak user-list verification:
 
 - Keycloak realm `cohortops` is enabled.
 - Client `cohortops-frontend` is enabled.
