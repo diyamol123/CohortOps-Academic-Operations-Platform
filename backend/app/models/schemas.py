@@ -76,12 +76,21 @@ class FinalRecommendation(BaseModel):
     agent_output_refs: list[str] = Field(default_factory=list)
 
 
+class EvidenceCitation(BaseModel):
+    """Structured citation pointing to one authorized source record."""
+
+    source_type: str = Field(min_length=1, max_length=40)
+    source_id: str = Field(min_length=1, max_length=100)
+    revision: int | None = Field(default=None, ge=1)
+
+
 class LLMExplanation(BaseModel):
     """Validated, non-authoritative AI explanation."""
 
     summary: str = Field(min_length=1, max_length=500)
     reasons: list[str] = Field(default_factory=list, max_length=5)
     confidence_note: str = Field(min_length=1, max_length=300)
+    citations: list[EvidenceCitation] = Field(default_factory=list, max_length=25)
 
 
 class LLMTraceMetadata(BaseModel):

@@ -33,12 +33,14 @@ from backend.app.services.connector_adapter_service import (
     ConnectorAdapterError,
     execute_registered_adapter,
 )
+from backend.app.services.finding_generation_service import generate_findings_from_policy_run
 from backend.app.services.policy_service import (
     resolve_published_support_policy,
 )
 from backend.app.services.case_service import (
     ActiveCaseConflict,
     create_support_case,
+    record_case_evidence_update,
 )
 from backend.app.services.learning_event_service import (
     ingest_learning_event,
@@ -351,6 +353,10 @@ def run_connector_refresh(run_id: UUID):
                 "failure_code": run.failure_code,
             }
 
+    policy_run_id = None
+    policy_institution_id = None
+    policy_program_id = None
+
     try:
         # Load connector, verify fresh access and locate its exact published
         # configuration. Consume quota before making an external request.
@@ -629,33 +635,85 @@ def run_connector_refresh(run_id: UUID):
                 program_id=program_id,
             )
 
-            if published_policy is not None:
-                event_rows = []
-                if processed_revision_ids:
-                    event_rows = session.execute(
-                        select(
-                            LearningEventRevision,
-                            LearningEvent,
-                            Enrollment,
-                        )
-                        .join(
-                            LearningEvent,
-                            LearningEventRevision.learning_event_id
-                            == LearningEvent.id,
-                        )
-                        .join(
-                            Enrollment,
-                            LearningEvent.enrollment_id == Enrollment.id,
-                        )
-                        .where(
-                            LearningEventRevision.id.in_(processed_revision_ids),
-                            LearningEvent.institution_id == run.institution_id,
-                            LearningEvent.program_id == program_id,
-                            Enrollment.institution_id == run.institution_id,
-                            Enrollment.program_id == program_id,
-                        )
-                    ).all()
+            # Material evidence updates are independent of policy publication.
+            event_rows = []
+            if processed_revision_ids:
+                event_rows = session.execute(
+                    select(
+                        LearningEventRevision,
+                        LearningEvent,
+                        Enrollment,
+                    )
+                    .join(
+                        LearningEvent,
+                        LearningEventRevision.learning_event_id
+                        == LearningEvent.id,
+                    )
+                    .join(
+                        Enrollment,
+                        LearningEvent.enrollment_id == Enrollment.id,
+                    )
+                    .where(
+                        LearningEventRevision.id.in_(processed_revision_ids),
+                        LearningEvent.institution_id == run.institution_id,
+                        LearningEvent.program_id == program_id,
+                        Enrollment.institution_id == run.institution_id,
+                        Enrollment.program_id == program_id,
+                    )
+                ).all()
 
+            # Material evidence updates trigger learner-case preparation.
+            # Group revisions by enrollment so each case receives one
+            # revision for this refresh batch, avoiding stale intermediate
+            # trigger revisions when several records arrive together.
+            revisions_by_enrollment = {}
+            for revision_row, event, enrollment in event_rows:
+                # A change is material if the current revision contains
+                # attendance/submission evidence, or removes evidence
+                # that existed in the immediately preceding revision.
+                previous = None
+                if revision_row.revision > 1:
+                    previous = session.scalar(
+                        select(LearningEventRevision).where(
+                            LearningEventRevision.learning_event_id
+                            == revision_row.learning_event_id,
+                            LearningEventRevision.revision
+                            == revision_row.revision - 1,
+                        )
+                    )
+
+                if previous is None:
+                    material_change = (
+                        revision_row.attendance_rate is not None
+                        or revision_row.missed_submissions is not None
+                    )
+                else:
+                    material_change = (
+                        revision_row.attendance_rate
+                        != previous.attendance_rate
+                        or revision_row.missed_submissions
+                        != previous.missed_submissions
+                    )
+
+                if not material_change:
+                    continue
+
+                revisions_by_enrollment.setdefault(
+                    enrollment.id, []
+                ).append(revision_row.id)
+
+            for enrollment_id, revision_ids in revisions_by_enrollment.items():
+                record_case_evidence_update(
+                    session,
+                    institution_id=run.institution_id,
+                    program_id=program_id,
+                    enrollment_id=enrollment_id,
+                    learning_event_revision_ids=revision_ids,
+                    actor_id="connector-evidence-worker",
+                    correlation_id=run.id,
+                )
+
+            if published_policy is not None:
                 decision_policy = published_policy["policy"]["decision"]
                 threshold = decision_policy["priority_attendance_below"]
                 threshold_decimal = Decimal(str(threshold))
@@ -803,8 +861,7 @@ def run_connector_refresh(run_id: UUID):
                     }
 
                 evaluation_time = datetime.now(timezone.utc)
-                session.add(
-                    SupportPolicyRun(
+                policy_run = SupportPolicyRun(
                         institution_id=run.institution_id,
                         program_id=program_id,
                         configuration_id=UUID(
@@ -846,7 +903,11 @@ def run_connector_refresh(run_id: UUID):
                         started_at=evaluation_time,
                         completed_at=evaluation_time,
                     )
-                )
+                session.add(policy_run)
+                session.flush()
+                policy_run_id = policy_run.id
+                policy_institution_id = policy_run.institution_id
+                policy_program_id = policy_run.program_id
 
             now = datetime.now(timezone.utc)
             run.source_watermark = watermark
@@ -898,6 +959,39 @@ def run_connector_refresh(run_id: UUID):
             health.last_success_at = now
             health.last_failure_code = None
 
+        if policy_run_id is not None:
+            try:
+                with factory.begin() as session:
+                    generate_findings_from_policy_run(
+                        session,
+                        institution_id=policy_institution_id,
+                        program_id=policy_program_id,
+                        policy_run_id=policy_run_id,
+                    )
+                    policy_run = session.execute(
+                        select(SupportPolicyRun)
+                        .where(SupportPolicyRun.id == policy_run_id)
+                        .with_for_update()
+                    ).scalar_one()
+                    policy_run.findings_generation_status = "completed"
+                    policy_run.findings_generation_failure_code = None
+            except Exception:
+                import traceback
+                traceback.print_exc()
+                try:
+                    with factory.begin() as session:
+                        policy_run = session.execute(
+                            select(SupportPolicyRun)
+                            .where(SupportPolicyRun.id == policy_run_id)
+                            .with_for_update()
+                        ).scalar_one()
+                        policy_run.findings_generation_status = "failed"
+                        policy_run.findings_generation_failure_code = (
+                            "findings_generation_failed"
+                        )
+                except Exception:
+                    traceback.print_exc()
+
         return {
             "id": str(run_id),
             "status": "succeeded",
@@ -918,8 +1012,9 @@ def run_connector_refresh(run_id: UUID):
                 "failure_code": str(error)}
 
     except Exception:
-        # Do not expose source payloads, credentials, SQL errors or tracebacks
-        # through the refresh-run API.
+        import traceback
+        traceback.print_exc()
+        # Diagnostic only: keep the safe API failure response.
         _mark_failed(factory, run_id, "connector_execution_failed")
         return {"id": str(run_id), "status": "failed",
                 "failure_code": "connector_execution_failed"}

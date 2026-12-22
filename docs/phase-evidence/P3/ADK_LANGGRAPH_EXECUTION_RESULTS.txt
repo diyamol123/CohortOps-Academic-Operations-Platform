@@ -1,0 +1,28 @@
+P3 deterministic ADK vs LangGraph comparison
+
+Environment: Developer Mac, Python 3.11
+ADK: google-adk==2.17.1
+LangGraph: langgraph==1.2.20
+
+Iterations: 30; warm-up: 1 each
+
+Provider calls: 0
+External network calls during benchmark: 0
+Production database writes: 0
+Output equivalence: PASS
+
+LangGraph:
+  median=0.357 ms
+  p95=0.497 ms
+  mean=0.378 ms
+
+ADK:
+  median=1.748 ms
+  p95=2.145 ms
+  mean=1.788 ms
+
+Interpretation:
+This is a local deterministic orchestration microbenchmark only.
+It does not measure model quality, provider latency, production
+throughput, concurrency, durable persistence, or end-to-end authorization.
+ADK median execution time was approximately 4.9x LangGraph in this run.

@@ -278,6 +278,12 @@ class SupportPolicyRun(Base):
     status: Mapped[str] = mapped_column(
         String(30), nullable=False, default="completed"
     )
+    findings_generation_status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="pending"
+    )
+    findings_generation_failure_code: Mapped[str | None] = mapped_column(
+        String(100), nullable=True
+    )
     evaluated_count: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0
     )

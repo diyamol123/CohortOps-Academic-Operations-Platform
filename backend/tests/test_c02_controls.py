@@ -371,7 +371,7 @@ def test_program_scoped_admin_cannot_create_institution_quota(c02_context):
                 access=_access(session, context, "scoped_admin"),
                 institution_id=context["institution"],
                 workload_key="student_support_explanation",
-                max_units=2,
+                max_units=3,
                 window_seconds=3600,
             )
 
@@ -876,6 +876,19 @@ def test_connector_worker_fails_closed_without_published_configuration(c02_conte
 def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
     from copy import deepcopy
     from backend.app.models.cases import CaseEvent, SupportCase
+    from backend.app.models.p3_trigger_outbox import P3TriggerOutbox
+    from backend.app.models.findings import (
+        Finding,
+        FindingRevision,
+        FindingMembership,
+    )
+    from backend.app.models.signals import Signal
+    from backend.app.services.finding_generation_service import (
+        FindingGenerationEvidenceError,
+        FindingGenerationNotFound,
+        generate_findings_from_policy_run,
+    )
+    from sqlalchemy import text
     from backend.app.models.configuration import (
         ConfigurationEvent,
         ConfigurationRevision,
@@ -888,6 +901,7 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
     from backend.app.services.policy_service import DEFAULT_POLICY
     from backend.app.services.c02_control_service import create_quota_policy
     from backend.app.workers.connector_refresh_worker import run_connector_refresh
+    from backend.app.workers.findings_recovery_worker import recover_findings
 
     context = c02_context
     factory = context["factory"]
@@ -904,6 +918,7 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
     connector_id = None
     run_id = None
     replay_run_id = None
+    material_replay_run_id = None
 
     try:
         with factory.begin() as session:
@@ -1050,7 +1065,7 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
                 access=_access(session, context, "config_admin"),
                 institution_id=institution_id,
                 workload_key="connector_refresh",
-                max_units=2,
+                max_units=3,
                 window_seconds=3600,
             )
 
@@ -1113,7 +1128,7 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
 
         result = run_connector_refresh(run_id)
 
-        assert result["status"] == "succeeded"
+        assert result["status"] == "succeeded", f"Worker result: {result!r}"
         assert result["records_seen"] == 4
         assert result["records_created"] == 2
         assert result["records_updated"] == 0
@@ -1138,6 +1153,137 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
             assert policy_run.configuration_revision == policy_revision_number
             assert policy_run.evaluated_count == 1
             assert policy_run.affected_count == 1
+            assert policy_run.findings_generation_status == "completed"
+            assert policy_run.findings_generation_failure_code is None
+
+            # Simulate a failed generation and verify bounded recovery.
+            policy_run.findings_generation_status = "failed"
+            policy_run.findings_generation_failure_code = (
+                "findings_generation_failed"
+            )
+            session.commit()
+
+            recovery_result = recover_findings(limit=10)
+            assert recovery_result["selected"] >= 1
+            assert recovery_result["completed"] == recovery_result["selected"]
+            assert recovery_result["failed"] == 0
+            assert recovery_result["skipped"] == 0
+
+            session.refresh(policy_run)
+            assert policy_run.findings_generation_status == "completed"
+            assert policy_run.findings_generation_failure_code is None
+
+            automatic_findings = session.execute(
+                select(Finding).where(
+                    Finding.institution_id == institution_id,
+                    Finding.program_id == program_id,
+                )
+            ).scalars().all()
+            assert len(automatic_findings) == 1
+
+            # P3 security: reject the valid run when supplied with another program scope.
+            with pytest.raises(FindingGenerationNotFound):
+                generate_findings_from_policy_run(
+                    session,
+                    institution_id=institution_id,
+                    program_id=context["other_program"],
+                    policy_run_id=policy_run.id,
+                )
+
+            # P3: generate a cohort finding from the correctly scoped P2 run.
+            first_generation = generate_findings_from_policy_run(
+                session,
+                institution_id=institution_id,
+                program_id=program_id,
+                policy_run_id=policy_run.id,
+            )
+            assert first_generation["policy_run_id"] == str(policy_run.id)
+            assert first_generation["evaluated_event_count"] == 1
+            assert first_generation["affected_event_count"] == 1
+            assert first_generation["created_count"] == 0
+            assert len(first_generation["findings"]) == 1
+            cohort_triggers = session.execute(
+                select(P3TriggerOutbox).where(
+                    P3TriggerOutbox.institution_id == institution_id,
+                    P3TriggerOutbox.program_id == program_id,
+                    P3TriggerOutbox.capability == "cohort_investigation",
+                )
+            ).scalars().all()
+            assert len(cohort_triggers) == 1
+            assert cohort_triggers[0].status == "deferred"
+            assert cohort_triggers[0].defer_reason == "provider_approval_required"
+            assert cohort_triggers[0].trigger_revision > 0
+
+            # P3: reject a fabricated source revision reference.
+            original_summary = deepcopy(policy_run.result_summary)
+            tampered_summary = deepcopy(original_summary)
+            tampered_summary["source_event_revision_ids"][0] = str(uuid4())
+            policy_run.result_summary = tampered_summary
+
+            with pytest.raises(FindingGenerationEvidenceError):
+                generate_findings_from_policy_run(
+                    session,
+                    institution_id=institution_id,
+                    program_id=program_id,
+                    policy_run_id=policy_run.id,
+                )
+
+            # Restore the valid evidence before the idempotency replay.
+            policy_run.result_summary = original_summary
+
+            saved_findings = session.execute(
+                select(Finding).where(
+                    Finding.institution_id == institution_id,
+                    Finding.program_id == program_id,
+                )
+            ).scalars().all()
+            assert len(saved_findings) == 1
+
+            saved_memberships = session.execute(
+                select(FindingMembership).where(
+                    FindingMembership.institution_id == institution_id,
+                    FindingMembership.program_id == program_id,
+                    FindingMembership.finding_id == saved_findings[0].id,
+                )
+            ).scalars().all()
+            assert len(saved_memberships) == 1
+            assert saved_memberships[0].enrollment_id == enrollment_id
+
+            # Replaying P3 generation must not create duplicate records.
+            retry_generation = generate_findings_from_policy_run(
+                session,
+                institution_id=institution_id,
+                program_id=program_id,
+                policy_run_id=policy_run.id,
+            )
+            assert retry_generation["created_count"] == 0
+            assert len(retry_generation["findings"]) == 1
+            cohort_triggers_after_retry = session.execute(
+                select(P3TriggerOutbox).where(
+                    P3TriggerOutbox.institution_id == institution_id,
+                    P3TriggerOutbox.program_id == program_id,
+                    P3TriggerOutbox.capability == "cohort_investigation",
+                )
+            ).scalars().all()
+            assert len(cohort_triggers_after_retry) == 1
+            assert cohort_triggers_after_retry[0].id == cohort_triggers[0].id
+
+            findings_after_retry = session.execute(
+                select(Finding).where(
+                    Finding.institution_id == institution_id,
+                    Finding.program_id == program_id,
+                )
+            ).scalars().all()
+            assert len(findings_after_retry) == 1
+
+            memberships_after_retry = session.execute(
+                select(FindingMembership).where(
+                    FindingMembership.institution_id == institution_id,
+                    FindingMembership.program_id == program_id,
+                    FindingMembership.finding_id == saved_findings[0].id,
+                )
+            ).scalars().all()
+            assert len(memberships_after_retry) == 1
 
             summary = policy_run.result_summary
             assert summary["metric"] == "priority_outreach_eligibility"
@@ -1256,7 +1402,7 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
             assert event_revision.provenance["connector_key"] == connector_key
             assert event_revision.provenance["configuration_revision"] == 1
 
-        # Replay the exact same source revision in a second refresh.
+        # Apply a material evidence update to the existing event.
         with factory.begin() as session:
             replay_queued = queue_connector_refresh(
                 session,
@@ -1267,46 +1413,90 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
             )
             replay_run_id = replay_queued.id
 
+        material_record = {
+            "enrollment_id": str(enrollment_id),
+            "occurred_at": "2026-01-02T12:00:00+00:00",
+            "external_event_id": "worker-success-event",
+            "revision": 2,
+            "kind": "attendance",
+            "attendance_pct": 55.0,
+            "missed_count": 4,
+            "provenance": {"source": "integration-test"},
+        }
+
         monkeypatch.setattr(
             "backend.app.workers.connector_refresh_worker.execute_registered_adapter",
-            lambda **kwargs: (
-                [{
-                    "enrollment_id": str(enrollment_id),
-                    "occurred_at": "2026-01-02T12:00:00+00:00",
-                    "external_event_id": "worker-success-event",
-                    "revision": 1,
-                    "kind": "attendance",
-                    "attendance_pct": 60.0,
-                    "missed_count": 3,
-                    "provenance": {"source": "integration-test"},
-                }],
-                "replay-watermark",
-            ),
+            lambda **kwargs: ([material_record], "material-update-watermark"),
         )
 
         replay_result = run_connector_refresh(replay_run_id)
         assert replay_result["status"] == "succeeded"
         assert replay_result["records_created"] == 0
+        assert replay_result["records_updated"] == 1
 
         with factory() as session:
-            replay_policy_run = session.execute(
-                select(SupportPolicyRun).where(
-                    SupportPolicyRun.refresh_run_id == replay_run_id
-                )
-            ).scalar_one()
-            assert replay_policy_run.evaluated_count == 0
-            assert replay_policy_run.affected_count == 0
-            assert replay_policy_run.result_summary[
-                "source_event_revision_ids"
-            ] == []
-            assert replay_policy_run.result_summary["cases_created"] == 0
-            active_cases = session.execute(
+            case = session.execute(
                 select(SupportCase).where(
                     SupportCase.enrollment_id == enrollment_id,
                     SupportCase.status != "resolved",
                 )
+            ).scalar_one()
+            events = session.execute(
+                select(CaseEvent).where(CaseEvent.case_id == case.id)
             ).scalars().all()
-            assert len(active_cases) == 1
+            assert len(events) == 2
+            assert {event.event_type for event in events} == {
+                "case_created",
+                "evidence_updated",
+            }
+            outbox_rows = session.execute(
+                select(P3TriggerOutbox).where(
+                    P3TriggerOutbox.case_id == case.id,
+                    P3TriggerOutbox.capability == "learner_case_preparation",
+                )
+            ).scalars().all()
+            assert len(outbox_rows) == 1
+            assert outbox_rows[0].status == "deferred"
+
+        # Replay revision 2; event and outbox counts must remain unchanged.
+        with factory.begin() as session:
+            material_replay_queued = queue_connector_refresh(
+                session,
+                access=_access(session, context, "operator"),
+                actor_id=operator_id,
+                institution_id=institution_id,
+                connector_id=connector_id,
+            )
+            material_replay_run_id = material_replay_queued.id
+
+        monkeypatch.setattr(
+            "backend.app.workers.connector_refresh_worker.execute_registered_adapter",
+            lambda **kwargs: ([material_record], "material-replay-watermark"),
+        )
+
+        material_replay_result = run_connector_refresh(material_replay_run_id)
+        assert material_replay_result["status"] == "succeeded"
+        assert material_replay_result["records_created"] == 0
+        assert material_replay_result["records_updated"] == 0
+
+        with factory() as session:
+            case = session.execute(
+                select(SupportCase).where(
+                    SupportCase.enrollment_id == enrollment_id,
+                    SupportCase.status != "resolved",
+                )
+            ).scalar_one()
+            events = session.execute(
+                select(CaseEvent).where(CaseEvent.case_id == case.id)
+            ).scalars().all()
+            assert len(events) == 2
+            outbox_rows = session.execute(
+                select(P3TriggerOutbox).where(
+                    P3TriggerOutbox.case_id == case.id,
+                    P3TriggerOutbox.capability == "learner_case_preparation",
+                )
+            ).scalars().all()
+            assert len(outbox_rows) == 1
 
         with factory() as session:
             external_event = session.execute(
@@ -1319,8 +1509,61 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
 
     finally:
         with factory.begin() as session:
+            # P3 findings are immutable. Disable their guards only while
+            # removing this test's own rows, then restore them immediately.
+            session.execute(text(
+                "ALTER TABLE finding_memberships "
+                "DISABLE TRIGGER trg_finding_memberships_immutable"
+            ))
+            session.execute(text(
+                "ALTER TABLE finding_revisions "
+                "DISABLE TRIGGER trg_finding_revisions_immutable"
+            ))
+
+            session.execute(
+                delete(FindingMembership).where(
+                    FindingMembership.institution_id == institution_id
+                )
+            )
+            session.execute(text(
+                "ALTER TABLE finding_memberships "
+                "ENABLE TRIGGER trg_finding_memberships_immutable"
+            ))
+
+            session.execute(
+                delete(P3TriggerOutbox).where(
+                    P3TriggerOutbox.institution_id == institution_id,
+                    P3TriggerOutbox.capability == "cohort_investigation",
+                )
+            )
+            session.execute(
+                delete(FindingRevision).where(
+                    FindingRevision.institution_id == institution_id
+                )
+            )
+            session.execute(text(
+                "ALTER TABLE finding_revisions "
+                "ENABLE TRIGGER trg_finding_revisions_immutable"
+            ))
+
+            session.execute(
+                delete(Finding).where(
+                    Finding.institution_id == institution_id
+                )
+            )
+            session.execute(
+                delete(Signal).where(
+                    Signal.institution_id == institution_id
+                )
+            )
+
             case_ids = select(SupportCase.id).where(
                 SupportCase.enrollment_id == enrollment_id
+            )
+            session.execute(
+                delete(P3TriggerOutbox).where(
+                    P3TriggerOutbox.case_id.in_(case_ids)
+                )
             )
             session.execute(
                 delete(CaseEvent).where(CaseEvent.case_id.in_(case_ids))
@@ -1352,7 +1595,7 @@ def test_connector_worker_successfully_ingests_event(c02_context, monkeypatch):
                     )
                 )
 
-            for cleanup_run_id in (run_id, replay_run_id):
+            for cleanup_run_id in (run_id, replay_run_id, material_replay_run_id):
                 if cleanup_run_id is None:
                     continue
                 session.execute(

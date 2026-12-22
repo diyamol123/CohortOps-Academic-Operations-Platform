@@ -20,6 +20,11 @@ from backend.app.models.learners import Learner, Enrollment
 from backend.app.models.access import UserIdentity, AccessGrant
 from backend.app.models.cases import SupportCase, CaseEvent, FollowUp
 from backend.app.models.signals import Signal
+from backend.app.models.agent_run import AgentRun
+from backend.app.models.agent_run_results import AgentRunResult
+from backend.app.models.case_briefs import CaseBrief
+from backend.app.models.p3_trigger_outbox import P3TriggerOutbox
+from backend.app.services import case_service
 from backend.app.models.findings import Finding, FindingRevision, FindingMembership
 from backend.app.models.proposals import Proposal, ProposalApproval, ProposalApprovalTarget
 from backend.app.models.interventions import Intervention, OutcomeObservation
@@ -168,6 +173,9 @@ def case_api_context():
                 sa.text("ALTER TABLE finding_memberships DISABLE TRIGGER trg_finding_memberships_immutable")
             )
             session.execute(
+                sa.text("ALTER TABLE finding_revisions DISABLE TRIGGER trg_finding_revisions_immutable")
+            )
+            session.execute(
                 delete(OutcomeObservation).where(
                     OutcomeObservation.institution_id == institution_id
                 )
@@ -190,6 +198,50 @@ def case_api_context():
             session.execute(
                 delete(Proposal).where(
                     Proposal.institution_id == institution_id
+                )
+            )
+            session.execute(
+                sa.text(
+                    "ALTER TABLE case_briefs "
+                    "DISABLE TRIGGER trg_case_briefs_immutable"
+                )
+            )
+            session.execute(
+                delete(CaseBrief).where(
+                    CaseBrief.institution_id == institution_id
+                )
+            )
+            session.execute(
+                sa.text(
+                    "ALTER TABLE case_briefs "
+                    "ENABLE TRIGGER trg_case_briefs_immutable"
+                )
+            )
+            session.execute(
+                sa.text(
+                    "ALTER TABLE agent_run_results "
+                    "DISABLE TRIGGER trg_agent_run_results_immutable"
+                )
+            )
+            session.execute(
+                delete(AgentRunResult).where(
+                    AgentRunResult.institution_id == institution_id
+                )
+            )
+            session.execute(
+                sa.text(
+                    "ALTER TABLE agent_run_results "
+                    "ENABLE TRIGGER trg_agent_run_results_immutable"
+                )
+            )
+            session.execute(
+                delete(AgentRun).where(
+                    AgentRun.institution_id == institution_id
+                )
+            )
+            session.execute(
+                delete(P3TriggerOutbox).where(
+                    P3TriggerOutbox.institution_id == institution_id
                 )
             )
             session.execute(
@@ -235,6 +287,9 @@ def case_api_context():
                 delete(FindingRevision).where(
                     FindingRevision.institution_id == institution_id
                 )
+            )
+            session.execute(
+                sa.text("ALTER TABLE finding_revisions ENABLE TRIGGER trg_finding_revisions_immutable")
             )
             session.execute(
                 delete(Finding).where(
@@ -318,6 +373,11 @@ def test_case_api_create_list_assign_start_and_follow_up(case_api_context):
             CaseEvent.event_type == "case_created",
         ).one()
         assert created_event.event_data["correlation_id"] == create_request_id
+
+        outbox_rows = audit_session.query(P3TriggerOutbox).filter(
+            P3TriggerOutbox.source_event_id == created_event.id
+        ).all()
+        assert outbox_rows == []
 
     case_id = case["id"]
 
@@ -430,6 +490,11 @@ def test_case_api_create_list_assign_start_and_follow_up(case_api_context):
             CaseEvent.event_type == "follow_up_scheduled",
         ).one()
         assert scheduled_event.event_data["correlation_id"] == followup_request_id
+
+        lifecycle_outbox_count = audit_session.query(P3TriggerOutbox).filter(
+            P3TriggerOutbox.case_id == UUID(case_id)
+        ).count()
+        assert lifecycle_outbox_count == 2
 
     follow_up_id = follow_up.json()["follow_up_id"]
     follow_up_url = f"/api/v1/follow-ups/{follow_up_id}"
@@ -1660,3 +1725,593 @@ def test_concurrent_case_action_api_allows_only_one_revision_winner(
         ).all()
         assert len(assign_events) == 1
         assert assign_events[0].revision == 2
+
+
+
+def test_agent_run_api_supports_both_p3_capabilities(case_api_context):
+    client, context = case_api_context
+    factory = get_session_factory()
+
+    # Create a synthetic cohort-wide signal for cohort investigation.
+    signal_id = uuid4()
+    with factory.begin() as session:
+        session.add(
+            Signal(
+                id=signal_id,
+                institution_id=context["institution_id"],
+                program_id=context["program_id"],
+                enrollment_id=None,
+                cohort_id=context["cohort_id"],
+                concern="Synthetic cohort investigation test",
+                measured_at=datetime.now(timezone.utc),
+                coverage_status="complete",
+                evidence_references=[{"source": "synthetic-api-test"}],
+                policy_revision=1,
+                source_watermark="agent-run-api-test",
+            )
+        )
+
+    cohort_payload = {
+        "institution_id": str(context["institution_id"]),
+        "program_id": str(context["program_id"]),
+        "capability": "cohort_investigation",
+        "subject_id": str(context["cohort_id"]),
+        "expected_revision": 1,
+        "trigger_reference": str(signal_id),
+    }
+
+    cohort_response = client.post(
+        "/api/v1/agent-runs",
+        json=cohort_payload,
+    )
+    assert cohort_response.status_code == 202, cohort_response.text
+
+    cohort_run = cohort_response.json()
+    assert cohort_run["capability"] == "cohort_investigation"
+    assert cohort_run["cohort_id"] == str(context["cohort_id"])
+    assert cohort_run["case_id"] is None
+    assert cohort_run["status"] == "fallback"
+    assert cohort_run["failure_code"] == "model_profile_unavailable"
+    assert cohort_run["provider_executed"] is False
+    assert cohort_run["scope_rechecked"] is True
+
+    # Repeating the same request must return the same durable run.
+    cohort_replay = client.post(
+        "/api/v1/agent-runs",
+        json=cohort_payload,
+    )
+    assert cohort_replay.status_code == 202, cohort_replay.text
+    assert cohort_replay.json()["id"] == cohort_run["id"]
+
+    # Create a case and use its immutable case_created event as the trigger.
+    case_response = client.post(
+        "/api/v1/cases",
+        json={
+            "institution_id": str(context["institution_id"]),
+            "program_id": str(context["program_id"]),
+            "enrollment_id": str(context["enrollment_id"]),
+            "concern": "Synthetic learner case preparation test",
+        },
+        headers={"Idempotency-Key": "p3-agent-run-case-test"},
+    )
+    assert case_response.status_code == 201, case_response.text
+    case_id = UUID(case_response.json()["id"])
+    assigned = client.post(
+        f"/api/v1/cases/{case_id}/actions",
+        json={
+            "institution_id": str(context["institution_id"]),
+            "program_id": str(context["program_id"]),
+            "expected_revision": 1,
+            "action": "assign",
+            "assignee_id": str(context["user_id"]),
+        },
+        headers={"Idempotency-Key": "p3-agent-run-case-assign-test"},
+    )
+    assert assigned.status_code == 200, assigned.text
+    assert assigned.json()["revision"] == 2
+
+    with factory() as session:
+        case_event = session.query(CaseEvent).filter(
+            CaseEvent.case_id == case_id,
+            CaseEvent.event_type == "assign",
+        ).one()
+        case_event_id = case_event.id
+
+    case_payload = {
+        "institution_id": str(context["institution_id"]),
+        "program_id": str(context["program_id"]),
+        "capability": "learner_case_preparation",
+        "subject_id": str(case_id),
+        "expected_revision": 2,
+        "trigger_reference": str(case_event_id),
+    }
+
+    case_run_response = client.post(
+        "/api/v1/agent-runs",
+        json=case_payload,
+    )
+    assert case_run_response.status_code == 202, case_run_response.text
+
+    case_run = case_run_response.json()
+    assert case_run["capability"] == "learner_case_preparation"
+    assert case_run["case_id"] == str(case_id)
+    assert case_run["cohort_id"] is None
+    assert case_run["status"] == "fallback"
+    assert case_run["failure_code"] == "model_profile_unavailable"
+    assert case_run["provider_executed"] is False
+    assert case_run["scope_rechecked"] is True
+
+    case_replay = client.post(
+        "/api/v1/agent-runs",
+        json=case_payload,
+    )
+    assert case_replay.status_code == 202, case_replay.text
+    assert case_replay.json()["id"] == case_run["id"]
+
+    # Prepare a deterministic, revision-bound CaseBrief.
+    brief_url = (
+        f"/api/v1/agent-runs/{case_run['id']}/case-brief"
+    )
+    brief_params = {
+        "institution_id": str(context["institution_id"]),
+        "program_id": str(context["program_id"]),
+    }
+    brief_response = client.post(brief_url, params=brief_params)
+    assert brief_response.status_code == 201, brief_response.text
+    brief = brief_response.json()
+
+    assert brief["case_id"] == str(case_id)
+    assert brief["agent_run_id"] == case_run["id"]
+    assert brief["case_revision"] == 2
+    assert brief["generation_mode"] == "deterministic"
+    assert brief["provider_executed"] is False
+    assert brief["scope_rechecked"] is True
+    assert brief["brief_content"]["provider_executed"] is False
+
+    # PostgreSQL must reject updates and deletes of immutable CaseBriefs.
+    with pytest.raises(sa.exc.DBAPIError):
+        with factory.begin() as session:
+            session.execute(
+                sa.text(
+                    "UPDATE case_briefs "
+                    "SET created_at = created_at WHERE id = :brief_id"
+                ),
+                {"brief_id": brief["id"]},
+            )
+
+    with pytest.raises(sa.exc.DBAPIError):
+        with factory.begin() as session:
+            session.execute(
+                sa.text(
+                    "DELETE FROM case_briefs WHERE id = :brief_id"
+                ),
+                {"brief_id": brief["id"]},
+            )
+
+    # p3-case-brief-database-immutability-test
+
+
+    # Every evidence reference must resolve to its exact source record,
+    # institution, program, case and revision.
+    assert brief["evidence_refs"]
+    with factory() as session:
+        for ref in brief["evidence_refs"]:
+            source_id = UUID(ref["source_id"])
+            revision = ref["revision"]
+
+            if ref["source_type"] == "support_case":
+                record = session.query(SupportCase).filter(
+                    SupportCase.id == source_id,
+                    SupportCase.institution_id == context["institution_id"],
+                    SupportCase.program_id == context["program_id"],
+                    SupportCase.id == case_id,
+                    SupportCase.revision == revision,
+                ).one_or_none()
+            elif ref["source_type"] == "case_event":
+                record = session.query(CaseEvent).filter(
+                    CaseEvent.id == source_id,
+                    CaseEvent.institution_id == context["institution_id"],
+                    CaseEvent.program_id == context["program_id"],
+                    CaseEvent.case_id == case_id,
+                    CaseEvent.revision == revision,
+                ).one_or_none()
+            elif ref["source_type"] == "follow_up":
+                record = session.query(FollowUp).filter(
+                    FollowUp.id == source_id,
+                    FollowUp.institution_id == context["institution_id"],
+                    FollowUp.program_id == context["program_id"],
+                    FollowUp.case_id == case_id,
+                    FollowUp.revision == revision,
+                ).one_or_none()
+            else:
+                raise AssertionError(
+                    f"Unexpected evidence source: {ref['source_type']}"
+                )
+
+            assert record is not None, ref
+
+    # Repeated preparation must return the same immutable brief.
+    replay_brief = client.post(brief_url, params=brief_params)
+    assert replay_brief.status_code == 201, replay_brief.text
+    assert replay_brief.json()["id"] == brief["id"]
+
+    # Retrieval must recheck current case visibility.
+    retrieved_brief = client.get(
+        f"/api/v1/case-briefs/{brief['id']}",
+        params={"institution_id": str(context["institution_id"])},
+    )
+    assert retrieved_brief.status_code == 200, retrieved_brief.text
+    assert retrieved_brief.json()["id"] == brief["id"]
+    assert retrieved_brief.json()["evidence_refs"] == brief["evidence_refs"]
+
+    # Creation must reject a mismatched program scope.
+    wrong_program_response = client.post(
+        brief_url,
+        params={
+            "institution_id": str(context["institution_id"]),
+            "program_id": str(uuid4()),
+        },
+    )
+    assert wrong_program_response.status_code == 404
+
+    # Creation must reject an institution outside the caller's access.
+    wrong_institution = uuid4()
+    wrong_institution_response = client.post(
+        brief_url,
+        params={
+            "institution_id": str(wrong_institution),
+            "program_id": str(context["program_id"]),
+        },
+    )
+    assert wrong_institution_response.status_code == 404
+
+    # Retrieval must also reject an institution outside the caller's access.
+    wrong_institution_get = client.get(
+        f"/api/v1/case-briefs/{brief['id']}",
+        params={"institution_id": str(wrong_institution)},
+    )
+    assert wrong_institution_get.status_code == 404
+
+    # A different authenticated user with no grants must not access briefs.
+    original_user_override = app.dependency_overrides[get_current_user]
+    unauthorized_principal = AuthenticatedPrincipal(
+        user_id=uuid4(),
+        issuer="https://case-api-test.example",
+        subject="p3-case-brief-no-access-user-test",
+    )
+    app.dependency_overrides[get_current_user] = (
+        lambda: unauthorized_principal
+    )
+    try:
+        unauthorized_create = client.post(
+            brief_url,
+            params=brief_params,
+        )
+        assert unauthorized_create.status_code == 404
+
+        unauthorized_retrieval = client.get(
+            f"/api/v1/case-briefs/{brief['id']}",
+            params={
+                "institution_id": str(context["institution_id"]),
+            },
+        )
+        assert unauthorized_retrieval.status_code == 404
+    finally:
+        app.dependency_overrides[get_current_user] = original_user_override
+
+
+
+    # A separate case proves stale-revision protection for new briefs.
+    stale_case_response = client.post(
+        "/api/v1/cases",
+        json={
+            "institution_id": str(context["institution_id"]),
+            "program_id": str(context["program_id"]),
+            "enrollment_id": str(context["enrollment_id"]),
+            "concern": "Synthetic stale CaseBrief revision test",
+        },
+        headers={"Idempotency-Key": "p3-case-brief-stale-case-test"},
+    )
+    assert stale_case_response.status_code == 201, stale_case_response.text
+    stale_case_id = UUID(stale_case_response.json()["id"])
+    stale_assigned = client.post(
+        f"/api/v1/cases/{stale_case_id}/actions",
+        json={
+            "institution_id": str(context["institution_id"]),
+            "program_id": str(context["program_id"]),
+            "expected_revision": 1,
+            "action": "assign",
+            "assignee_id": str(context["user_id"]),
+        },
+        headers={"Idempotency-Key": "p3-case-brief-stale-assign-test"},
+    )
+    assert stale_assigned.status_code == 200, stale_assigned.text
+    assert stale_assigned.json()["revision"] == 2
+
+    with factory() as session:
+        stale_trigger = session.query(CaseEvent).filter(
+            CaseEvent.case_id == stale_case_id,
+            CaseEvent.event_type == "assign",
+        ).one()
+        stale_trigger_id = stale_trigger.id
+
+    stale_run_response = client.post(
+        "/api/v1/agent-runs",
+        json={
+            "institution_id": str(context["institution_id"]),
+            "program_id": str(context["program_id"]),
+            "capability": "learner_case_preparation",
+            "subject_id": str(stale_case_id),
+            "expected_revision": 2,
+            "trigger_reference": str(stale_trigger_id),
+        },
+    )
+    assert stale_run_response.status_code == 202, stale_run_response.text
+    stale_run = stale_run_response.json()
+
+    # Advance the case from revision 2 to revision 3.
+    advance_response = client.post(
+        f"/api/v1/cases/{stale_case_id}/actions",
+        json={
+            "institution_id": str(context["institution_id"]),
+            "program_id": str(context["program_id"]),
+            "expected_revision": 2,
+            "action": "start",
+        },
+        headers={"Idempotency-Key": "p3-case-brief-stale-advance-test"},
+    )
+    assert advance_response.status_code == 200, advance_response.text
+    assert advance_response.json()["revision"] == 3
+
+    # The old revision-1 run must not create a new brief.
+    stale_brief_response = client.post(
+        f"/api/v1/agent-runs/{stale_run['id']}/case-brief",
+        params=brief_params,
+    )
+    assert stale_brief_response.status_code == 409, stale_brief_response.text
+
+    with factory() as session:
+        stale_brief_count = session.query(CaseBrief).filter(
+            CaseBrief.agent_run_id == UUID(stale_run["id"]),
+        ).count()
+        assert stale_brief_count == 0
+
+    # An existing immutable brief must replay after its case advances.
+    original_advance = client.post(
+        f"/api/v1/cases/{case_id}/actions",
+        json={
+            "institution_id": str(context["institution_id"]),
+            "program_id": str(context["program_id"]),
+            "expected_revision": 2,
+            "action": "start",
+        },
+        headers={"Idempotency-Key": "p3-case-brief-immutable-replay-test"},
+    )
+    assert original_advance.status_code == 200, original_advance.text
+    assert original_advance.json()["revision"] == 3
+
+    immutable_replay = client.post(brief_url, params=brief_params)
+    assert immutable_replay.status_code == 201, immutable_replay.text
+    assert immutable_replay.json()["id"] == brief["id"]
+    assert immutable_replay.json()["case_revision"] == 2
+
+def test_case_creation_does_not_enqueue_preparation(
+    case_api_context, monkeypatch
+):
+    _, context = case_api_context
+    factory = get_session_factory()
+
+    def fail_outbox_creation(**kwargs):
+        raise RuntimeError("case creation must not enqueue preparation")
+
+    monkeypatch.setattr(case_service, "P3TriggerOutbox", fail_outbox_creation)
+
+    with factory() as session:
+        created = case_service.create_support_case(
+            session,
+            institution_id=context["institution_id"],
+            program_id=context["program_id"],
+            enrollment_id=context["enrollment_id"],
+            concern="Case creation without preparation trigger",
+        )
+        created_id = created.id
+
+    with factory() as audit_session:
+        assert audit_session.query(SupportCase).filter(
+            SupportCase.id == created_id,
+        ).count() == 1
+        assert audit_session.query(CaseEvent).filter(
+            CaseEvent.case_id == created_id,
+            CaseEvent.event_type == "case_created",
+        ).count() == 1
+        assert audit_session.query(P3TriggerOutbox).filter(
+            P3TriggerOutbox.case_id == created_id,
+        ).count() == 0
+
+
+def test_p3_read_endpoints_enforce_scope_and_restrict_traces(case_api_context):
+    client, context = case_api_context
+    factory = get_session_factory()
+
+    signal_id = uuid4()
+    finding_id = uuid4()
+    with factory.begin() as session:
+        session.add(
+            Signal(
+                id=signal_id,
+                institution_id=context["institution_id"],
+                program_id=context["program_id"],
+                enrollment_id=None,
+                cohort_id=context["cohort_id"],
+                concern="Operations finding exposure check",
+                measured_at=datetime.now(timezone.utc),
+                coverage_status="complete",
+                evidence_references=[{"source": "ops-read-test"}],
+                policy_revision=1,
+                source_watermark="ops-read-test",
+            )
+        )
+        session.flush()
+        session.add(
+            Finding(
+                id=finding_id,
+                institution_id=context["institution_id"],
+                program_id=context["program_id"],
+            )
+        )
+        session.flush()
+        session.add(
+            FindingRevision(
+                id=uuid4(),
+                institution_id=context["institution_id"],
+                program_id=context["program_id"],
+                finding_id=finding_id,
+                revision=1,
+                scope_type="cohort",
+                cohort_id=context["cohort_id"],
+                triggering_signal_id=signal_id,
+                snapshot_at=datetime.now(timezone.utc),
+                evidence_links=[{"entity_type": "signal", "id": str(signal_id)}],
+            )
+        )
+        session.flush()
+        session.add(
+            FindingMembership(
+                institution_id=context["institution_id"],
+                program_id=context["program_id"],
+                finding_id=finding_id,
+                finding_revision=1,
+                enrollment_id=context["enrollment_id"],
+            )
+        )
+
+    cohort_run_resp = client.post(
+        "/api/v1/agent-runs",
+        json={
+            "institution_id": str(context["institution_id"]),
+            "program_id": str(context["program_id"]),
+            "capability": "cohort_investigation",
+            "subject_id": str(context["cohort_id"]),
+            "expected_revision": 1,
+            "trigger_reference": str(signal_id),
+        },
+    )
+    assert cohort_run_resp.status_code == 202
+    cohort_run_id = cohort_run_resp.json()["id"]
+
+    ops_findings = client.get(
+        "/api/v1/operations/findings",
+        params={"institution_id": str(context["institution_id"])},
+    )
+    assert ops_findings.status_code == 200, ops_findings.text
+    items = ops_findings.json()["items"]
+    assert len(items) == 1
+    assert items[0]["finding_id"] == str(finding_id)
+    assert items[0]["visible_affected_count"] == 1
+    assert items[0]["without_case_count"] == 1
+    assert items[0]["investigation"]["id"] == cohort_run_id
+    # Staff without technical_operator role must not receive trace fields.
+    assert items[0]["investigation"]["trace_visible"] is False
+    assert "failure_code" not in items[0]["investigation"]
+
+    # Create case, assign, prepare brief, and inspect case detail & restricted trace.
+    case_resp = client.post(
+        "/api/v1/cases",
+        json={
+            "institution_id": str(context["institution_id"]),
+            "program_id": str(context["program_id"]),
+            "enrollment_id": str(context["enrollment_id"]),
+            "concern": "Case detail brief exposure test",
+        },
+        headers={"Idempotency-Key": "p3-read-case-detail-create"},
+    )
+    assert case_resp.status_code == 201
+    case_id = case_resp.json()["id"]
+
+    assign_resp = client.post(
+        f"/api/v1/cases/{case_id}/actions",
+        json={
+            "institution_id": str(context["institution_id"]),
+            "program_id": str(context["program_id"]),
+            "expected_revision": 1,
+            "action": "assign",
+            "assignee_id": str(context["user_id"]),
+        },
+        headers={"Idempotency-Key": "p3-read-case-detail-assign"},
+    )
+    assert assign_resp.status_code == 200
+
+    with factory() as session:
+        assign_ev = session.query(CaseEvent).filter(
+            CaseEvent.case_id == UUID(case_id),
+            CaseEvent.event_type == "assign",
+        ).one()
+        assign_ev_id = str(assign_ev.id)
+
+    prep_run_resp = client.post(
+        "/api/v1/agent-runs",
+        json={
+            "institution_id": str(context["institution_id"]),
+            "program_id": str(context["program_id"]),
+            "capability": "learner_case_preparation",
+            "subject_id": case_id,
+            "expected_revision": 2,
+            "trigger_reference": assign_ev_id,
+        },
+    )
+    assert prep_run_resp.status_code == 202
+    prep_run_id = prep_run_resp.json()["id"]
+
+    brief_resp = client.post(
+        f"/api/v1/agent-runs/{prep_run_id}/case-brief",
+        params={
+            "institution_id": str(context["institution_id"]),
+            "program_id": str(context["program_id"]),
+        },
+    )
+    assert brief_resp.status_code == 201
+
+    case_detail = client.get(
+        f"/api/v1/cases/{case_id}",
+        params={"institution_id": str(context["institution_id"])},
+    )
+    assert case_detail.status_code == 200
+    assert len(case_detail.json()["briefs"]) == 1
+    assert len(case_detail.json()["agent_runs"]) == 1
+
+    briefs_list = client.get(
+        f"/api/v1/cases/{case_id}/briefs",
+        params={"institution_id": str(context["institution_id"])},
+    )
+    assert briefs_list.status_code == 200
+    assert briefs_list.json()["count"] == 1
+
+    # Non-operator sees runs without restricted trace metadata.
+    runs_staff = client.get(
+        "/api/v1/agent-runs",
+        params={"institution_id": str(context["institution_id"])},
+    )
+    assert runs_staff.status_code == 200
+    assert runs_staff.json()["count"] == 2
+    assert all(r["trace_visible"] is False for r in runs_staff.json()["items"])
+
+    # Grant technical_operator -> restricted trace fields become visible.
+    with factory.begin() as session:
+        session.add(
+            AccessGrant(
+                institution_id=context["institution_id"],
+                user_id=context["user_id"],
+                program_id=context["program_id"],
+                role="technical_operator",
+                status="active",
+                revision=1,
+            )
+        )
+
+    run_op = client.get(
+        f"/api/v1/agent-runs/{prep_run_id}",
+        params={"institution_id": str(context["institution_id"])},
+    )
+    assert run_op.status_code == 200
+    assert run_op.json()["trace_visible"] is True
+    assert run_op.json()["failure_code"] == "model_profile_unavailable"

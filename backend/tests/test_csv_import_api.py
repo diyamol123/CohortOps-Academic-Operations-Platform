@@ -15,6 +15,7 @@ from backend.app.models.access import UserIdentity, AccessGrant
 from backend.app.models.learning_events import Connector
 from backend.app.models.learners import Learner, Enrollment, LearnerSourceAlias
 from backend.app.models.cases import SupportCase, CaseEvent, FollowUp
+from backend.app.models.p3_trigger_outbox import P3TriggerOutbox
 from backend.app.security.oidc import AuthenticatedPrincipal, get_current_user
 
 
@@ -136,6 +137,9 @@ def import_api_context():
         app.dependency_overrides.update(original_overrides)
 
         with factory.begin() as session:
+            session.execute(delete(P3TriggerOutbox).where(
+                P3TriggerOutbox.institution_id == institution_id
+            ))
             session.execute(delete(CaseEvent).where(
                 CaseEvent.institution_id == institution_id
             ))

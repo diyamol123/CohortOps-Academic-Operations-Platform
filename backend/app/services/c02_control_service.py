@@ -365,3 +365,155 @@ def decide_identity_reconciliation(
     # Approval records a review decision only. It does not merge identities,
     # alter identity status, or create/revoke access grants.
     return proposal
+
+
+def reserve_agent_run_quota(
+    session, *, institution_id, agent_run_id,
+    workload_key, units=1, now=None,
+):
+    """Reserve quota once for an AgentRun; repeated calls are idempotent."""
+    from backend.app.models.agent_run import AgentRun
+    from backend.app.models.agent_run_quota import AgentRunQuotaReservation
+
+    if isinstance(units, bool) or not isinstance(units, int) or units < 1:
+        raise ValueError("Units must be a positive integer.")
+
+    now = now or _now()
+    run = session.execute(
+        select(AgentRun).where(
+            AgentRun.id == agent_run_id,
+            AgentRun.institution_id == institution_id,
+        ).with_for_update()
+    ).scalar_one_or_none()
+
+    if run is None:
+        raise LookupError("Agent run not found in this institution.")
+
+    existing = session.execute(
+        select(AgentRunQuotaReservation).where(
+            AgentRunQuotaReservation.agent_run_id == agent_run_id
+        ).with_for_update()
+    ).scalar_one_or_none()
+
+    if existing is not None:
+        if existing.units != units:
+            raise ValueError("Reservation already exists with different units.")
+        return existing
+
+    policy = session.execute(
+        select(WorkloadQuotaPolicy).where(
+            WorkloadQuotaPolicy.institution_id == institution_id,
+            WorkloadQuotaPolicy.workload_key == workload_key,
+            WorkloadQuotaPolicy.enabled.is_(True),
+        ).with_for_update()
+    ).scalar_one_or_none()
+
+    if policy is None:
+        raise PermissionError("Workload is not enabled for this institution.")
+
+    epoch = math.floor(now.timestamp() / policy.window_seconds)
+    window_start = datetime.fromtimestamp(
+        epoch * policy.window_seconds, tz=timezone.utc
+    )
+
+    session.execute(
+        pg_insert(WorkloadQuotaUsage).values(
+            institution_id=institution_id,
+            policy_id=policy.id,
+            window_start=window_start,
+            used_units=0,
+            reserved_units=0,
+        ).on_conflict_do_nothing(
+            index_elements=["policy_id", "window_start"]
+        )
+    )
+
+    usage = session.execute(
+        select(WorkloadQuotaUsage).where(
+            WorkloadQuotaUsage.institution_id == institution_id,
+            WorkloadQuotaUsage.policy_id == policy.id,
+            WorkloadQuotaUsage.window_start == window_start,
+        ).with_for_update()
+    ).scalar_one()
+
+    if usage.used_units + usage.reserved_units + units > policy.max_units:
+        raise ValueError("Institution workload quota exceeded.")
+
+    reservation = AgentRunQuotaReservation(
+        institution_id=institution_id,
+        agent_run_id=agent_run_id,
+        usage_id=usage.id,
+        units=units,
+        status="reserved",
+        created_at=now,
+        updated_at=now,
+    )
+    usage.reserved_units += units
+    usage.updated_at = now
+    session.add(reservation)
+    session.flush()
+    return reservation
+
+
+def consume_agent_run_quota(session, *, agent_run_id, now=None):
+    """Convert an active reservation into consumed quota exactly once."""
+    from backend.app.models.agent_run_quota import AgentRunQuotaReservation
+
+    now = now or _now()
+    reservation = session.execute(
+        select(AgentRunQuotaReservation).where(
+            AgentRunQuotaReservation.agent_run_id == agent_run_id
+        ).with_for_update()
+    ).scalar_one_or_none()
+
+    if reservation is None:
+        raise LookupError("Quota reservation not found.")
+
+    if reservation.status == "consumed":
+        return reservation
+    if reservation.status == "released":
+        raise ValueError("Released quota cannot be consumed.")
+
+    usage = session.execute(
+        select(WorkloadQuotaUsage).where(
+            WorkloadQuotaUsage.id == reservation.usage_id
+        ).with_for_update()
+    ).scalar_one()
+
+    usage.reserved_units -= reservation.units
+    usage.used_units += reservation.units
+    usage.updated_at = now
+    reservation.status = "consumed"
+    reservation.updated_at = now
+    session.flush()
+    return reservation
+
+
+def release_agent_run_quota(session, *, agent_run_id, now=None):
+    """Release a reservation exactly once; consumed quota is not refundable."""
+    from backend.app.models.agent_run_quota import AgentRunQuotaReservation
+
+    now = now or _now()
+    reservation = session.execute(
+        select(AgentRunQuotaReservation).where(
+            AgentRunQuotaReservation.agent_run_id == agent_run_id
+        ).with_for_update()
+    ).scalar_one_or_none()
+
+    if reservation is None:
+        return None
+    if reservation.status in {"released", "consumed"}:
+        return reservation
+
+    usage = session.execute(
+        select(WorkloadQuotaUsage).where(
+            WorkloadQuotaUsage.id == reservation.usage_id
+        ).with_for_update()
+    ).scalar_one()
+
+    usage.reserved_units -= reservation.units
+    usage.updated_at = now
+    reservation.status = "released"
+    reservation.updated_at = now
+    session.flush()
+    return reservation

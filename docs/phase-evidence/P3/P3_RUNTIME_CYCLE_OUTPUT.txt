@@ -1,0 +1,1 @@
+{'findings_recovery': {'selected': 0, 'completed': 0, 'failed': 0, 'skipped': 0}, 'triggers_dispatched': 0, 'agent_runs': []}

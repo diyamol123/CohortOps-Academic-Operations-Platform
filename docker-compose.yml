@@ -42,6 +42,53 @@ services:
       start_period: 10s
     restart: unless-stopped
 
+  findings-recovery:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    working_dir: /app
+    environment:
+      PYTHONUNBUFFERED: "1"
+      PYTHONPATH: /app
+      APP_ENV: ${APP_ENV:-docker}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      OIDC_ISSUER: "http://localhost:8180/realms/cohortops"
+      OIDC_AUDIENCE: "cohortops-frontend"
+      OIDC_JWKS_URL: "http://host.docker.internal:8180/realms/cohortops/protocol/openid-connect/certs"
+    command:
+      - /bin/sh
+      - -c
+      - |
+        while true; do
+          python -m backend.app.workers.findings_recovery_worker 50
+          sleep 60
+        done
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  p3-runtime:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    working_dir: /app
+    env_file:
+      - .env
+    environment:
+      PYTHONUNBUFFERED: "1"
+      PYTHONPATH: /app
+      APP_ENV: ${APP_ENV:-docker}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+    command:
+      - python
+      - -m
+      - backend.app.workers.p3_runtime_worker
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
   frontend:
     build:
       context: ./frontend

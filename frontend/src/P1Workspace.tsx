@@ -1,9 +1,18 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { getFreshAccessToken, initializeKeycloak, keycloak, logoutKeycloak } from './keycloak'
 import './P1Workspace.css'
 import P2Monitoring from './P2Monitoring'
+import P3AdminConfiguration from './P3AdminConfiguration'
 
-type Tab = 'operations' | 'learners' | 'findings' | 'cases' | 'outcomes' | 'monitoring'
+type Tab =
+  | 'operations'
+  | 'learners'
+  | 'findings'
+  | 'cases'
+  | 'outcomes'
+  | 'agent_runs'
+  | 'monitoring'
+  | 'admin'
 type Data = Record<string, unknown>
 type ScopeCohort = { id: string; name: string; academic_year: string }
 type ScopeProgram = { id: string; name: string; cohorts: ScopeCohort[] }
@@ -15,7 +24,9 @@ const tabs: { id: Tab; label: string }[] = [
   { id: 'findings', label: 'Findings' },
   { id: 'cases', label: 'Cases' },
   { id: 'outcomes', label: 'Outcomes' },
+  { id: 'agent_runs', label: 'Agent Runs & Traces' },
   { id: 'monitoring', label: 'P2 Monitoring' },
+  { id: 'admin', label: 'Admin · AI Configuration' },
 ]
 
 function show(value: unknown): string {
@@ -23,10 +34,112 @@ function show(value: unknown): string {
   return typeof value === 'object' ? JSON.stringify(value, null, 2) : String(value)
 }
 
+function asArray(value: unknown): Data[] {
+  return Array.isArray(value) ? (value as Data[]) : []
+}
+
+function BriefDisplay({ brief }: { brief: Data }) {
+  const content = (brief.brief_content ?? {}) as Data
+  const providerExplanation = (content.provider_explanation ?? null) as Data | null
+  const evidenceRefs = asArray(brief.evidence_refs)
+  const history = asArray(content.case_history)
+  const learningEvidence = asArray(content.learning_evidence)
+  const gaps = Array.isArray(content.evidence_gaps) ? (content.evidence_gaps as string[]) : []
+  const limitations = Array.isArray(content.limitations) ? (content.limitations as string[]) : []
+
+  return (
+    <div className="p3-card">
+      <div className="p1-heading">
+        <div>
+          <span className="p1-kicker">CASE BRIEF · REVISION {show(brief.case_revision)}</span>
+          <h3>Brief {show(brief.id)}</h3>
+        </div>
+        <span className={`p3-badge ${brief.provider_executed ? 'ok' : 'warn'}`}>
+          {show(brief.generation_mode)} · provider_executed={show(brief.provider_executed)}
+        </span>
+      </div>
+
+      {providerExplanation && (
+        <div>
+          <h4>AI explanation summary (non-authoritative)</h4>
+          <p>{show(providerExplanation.summary)}</p>
+          {Array.isArray(providerExplanation.reasons) && providerExplanation.reasons.length > 0 && (
+            <ul className="p3-list">
+              {(providerExplanation.reasons as string[]).map((item, idx) => (
+                <li key={idx}>{item}</li>
+              ))}
+            </ul>
+          )}
+          <p className="p1-muted">{show(providerExplanation.confidence_note)}</p>
+        </div>
+      )}
+
+      {history.length > 0 && (
+        <div>
+          <h4>Case timeline ({history.length})</h4>
+          <ul className="p3-list">
+            {history.map((ev, idx) => (
+              <li key={idx}>
+                rev {show(ev.revision)} · {show(ev.event_type)} ({show(ev.from_status)} → {show(ev.to_status)})
+                {ev.reason ? ` — ${show(ev.reason)}` : ''}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {learningEvidence.length > 0 && (
+        <div>
+          <h4>Material learning evidence ({learningEvidence.length})</h4>
+          <ul className="p3-list">
+            {learningEvidence.map((item, idx) => (
+              <li key={idx}>
+                {show(item.kind)} rev {show(item.revision)} · attendance={show(item.attendance_rate)} · missed={show(item.missed_submissions)}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {evidenceRefs.length > 0 && (
+        <div>
+          <h4>Verified evidence citations ({evidenceRefs.length})</h4>
+          <div className="p1-table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Source type</th>
+                  <th>Source ID</th>
+                  <th>Revision</th>
+                </tr>
+              </thead>
+              <tbody>
+                {evidenceRefs.map((ref, idx) => (
+                  <tr key={idx}>
+                    <td>{show(ref.source_type)}</td>
+                    <td>{show(ref.source_id)}</td>
+                    <td>{show(ref.revision)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {gaps.length > 0 && (
+        <p className="p1-muted"><strong>Evidence gaps:</strong> {gaps.join(' ')}</p>
+      )}
+      {limitations.length > 0 && (
+        <p className="p1-muted"><strong>Limitations:</strong> {limitations.join(' ')}</p>
+      )}
+    </div>
+  )
+}
+
 export default function P1Workspace({ onBack }: { onBack: () => void }) {
   const [authenticated, setAuthenticated] = useState(Boolean(keycloak.authenticated))
   const [authInitializing, setAuthInitializing] = useState(true)
-
 
   const [institution, setInstitution] = useState('')
   const [program, setProgram] = useState('')
@@ -34,6 +147,9 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
   const [availableInstitutions, setAvailableInstitutions] = useState<ScopeInstitution[]>([])
   const [tab, setTab] = useState<Tab>('operations')
   const [data, setData] = useState<unknown>(null)
+  const [opsFindings, setOpsFindings] = useState<Data[]>([])
+  const [selectedCaseDetail, setSelectedCaseDetail] = useState<Data | null>(null)
+  const [selectedRunDetail, setSelectedRunDetail] = useState<Data | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -45,6 +161,23 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
   const [reason, setReason] = useState('')
   const [findingId, setFindingId] = useState('')
   const [findingRevision, setFindingRevision] = useState('1')
+  const [briefRunId, setBriefRunId] = useState('')
+  const [briefId, setBriefId] = useState('')
+  const [caseBrief, setCaseBrief] = useState<Data | null>(null)
+
+  const request = useCallback(async (path: string, options: RequestInit = {}) => {
+    const headers = new Headers(options.headers)
+    const accessToken = await getFreshAccessToken()
+    headers.set('Authorization', `Bearer ${accessToken}`)
+    headers.set('X-Request-ID', crypto.randomUUID())
+    if (options.body) headers.set('Content-Type', 'application/json')
+    const response = await fetch(`/api/v1${path}`, { ...options, headers })
+    const body = await response.json().catch(() => null) as Data | null
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}: ${show(body?.detail)}`)
+    }
+    return body
+  }, [])
 
   useEffect(() => {
     let active = true
@@ -97,21 +230,7 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
       })
 
     return () => { active = false }
-  }, [])
-
-  async function request(path: string, options: RequestInit = {}) {
-    const headers = new Headers(options.headers)
-    const accessToken = await getFreshAccessToken()
-    headers.set('Authorization', `Bearer ${accessToken}`)
-    headers.set('X-Request-ID', crypto.randomUUID())
-    if (options.body) headers.set('Content-Type', 'application/json')
-    const response = await fetch(`/api/v1${path}`, { ...options, headers })
-    const body = await response.json().catch(() => null) as Data | null
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}: ${show(body?.detail)}`)
-    }
-    return body
-  }
+  }, [request])
 
   function filters(includeProgram = true) {
     const params = new URLSearchParams({ institution_id: institution.trim() })
@@ -128,9 +247,19 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
     setLoading(true)
     setError('')
     setNotice('')
+    setSelectedRunDetail(null)
     try {
-      if (selectedTab === 'monitoring') {
+      if (selectedTab === 'monitoring' || selectedTab === 'admin') {
         setData(null)
+        return
+      }
+      if (selectedTab === 'operations') {
+        const [summary, findingsResult] = await Promise.all([
+          request(`/operations/summary${filters()}`),
+          request(`/operations/findings${filters()}`),
+        ])
+        setData(summary)
+        setOpsFindings(asArray(findingsResult?.items))
         return
       }
       const paths: Record<Tab, string> = {
@@ -139,7 +268,9 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
         findings: `/findings${filters()}`,
         cases: `/cases${filters()}`,
         outcomes: `/outcomes${filters()}`,
+        agent_runs: `/agent-runs${filters()}`,
         monitoring: '',
+        admin: '',
       }
       setData(await request(paths[selectedTab]))
     } catch (e) {
@@ -244,19 +375,120 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
     }
   }
 
-  async function loadMembers(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault()
+  async function loadMembersById(targetFindingId: string, targetRevision: string) {
     setLoading(true)
     setError('')
     try {
       const params = new URLSearchParams({
         institution_id: institution.trim(),
-        revision: findingRevision,
+        revision: targetRevision,
       })
-      setData(await request(`/findings/${encodeURIComponent(findingId.trim())}/members?${params}`))
+      setData(await request(`/findings/${encodeURIComponent(targetFindingId.trim())}/members?${params}`))
       setNotice('Finding membership loaded using current access permissions.')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to load members.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function loadMembers(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    await loadMembersById(findingId, findingRevision)
+  }
+
+  async function inspectCase(targetCaseId: string) {
+    setLoading(true)
+    setError('')
+    setNotice('')
+    try {
+      const params = new URLSearchParams({ institution_id: institution.trim() })
+      const detail = await request(`/cases/${encodeURIComponent(targetCaseId)}?${params}`)
+      setSelectedCaseDetail(detail)
+      setCaseId(targetCaseId)
+      const caseRecord = (detail?.case ?? {}) as Data
+      if (caseRecord.revision !== undefined) {
+        setRevision(String(caseRecord.revision))
+      }
+      setNotice('Case detail and briefs loaded.')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Unable to load case details.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function inspectAgentRun(runId: string) {
+    setLoading(true)
+    setError('')
+    setNotice('')
+    try {
+      const params = new URLSearchParams({ institution_id: institution.trim() })
+      const detail = await request(`/agent-runs/${encodeURIComponent(runId)}?${params}`)
+      setSelectedRunDetail(detail)
+      setNotice('AgentRun details loaded.')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Unable to load AgentRun details.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function prepareBriefForRun(runId: string, targetProgramId: string) {
+    setLoading(true)
+    setError('')
+    setNotice('')
+    setCaseBrief(null)
+    try {
+      const params = new URLSearchParams({
+        institution_id: institution.trim(),
+        program_id: targetProgramId.trim(),
+      })
+      const result = await request(
+        `/agent-runs/${encodeURIComponent(runId.trim())}/case-brief?${params}`,
+        { method: 'POST' },
+      )
+      setCaseBrief(result as Data)
+      setBriefId(String(result?.id ?? ''))
+      if (selectedCaseDetail?.case) {
+        const c = selectedCaseDetail.case as Data
+        if (typeof c.id === 'string') {
+          const detail = await request(
+            `/cases/${encodeURIComponent(c.id)}?institution_id=${encodeURIComponent(institution.trim())}`,
+          )
+          setSelectedCaseDetail(detail)
+        }
+      }
+      setNotice('CaseBrief prepared successfully.')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'CaseBrief preparation failed.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function prepareCaseBrief(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    await prepareBriefForRun(briefRunId, program)
+  }
+
+  async function retrieveCaseBrief(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    setLoading(true)
+    setError('')
+    setNotice('')
+    setCaseBrief(null)
+    try {
+      const params = new URLSearchParams({
+        institution_id: institution.trim(),
+      })
+      const result = await request(
+        `/case-briefs/${encodeURIComponent(briefId.trim())}?${params}`,
+      )
+      setCaseBrief(result as Data)
+      setNotice('CaseBrief retrieved successfully after access checks.')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'CaseBrief retrieval failed.')
     } finally {
       setLoading(false)
     }
@@ -269,7 +501,7 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
     <div className="p1-shell">
       <header className="p1-header">
         <div>
-          <span className="p1-kicker">ACADEMIC OPERATIONS · PHASE P1</span>
+          <span className="p1-kicker">ACADEMIC OPERATIONS · P1–P3</span>
           <h1>CohortOps</h1>
           <p>Learner Success Operations Platform</p>
         </div>
@@ -304,6 +536,8 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
                 setProgram(nextProgram?.id ?? '')
                 setCohort(cohorts.length === 1 ? cohorts[0].id : '')
                 setData(null)
+                setOpsFindings([])
+                setSelectedCaseDetail(null)
               }}
             >
               <option value="">Select institution</option>
@@ -324,6 +558,8 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
                 setProgram(e.target.value)
                 setCohort(cohorts.length === 1 ? cohorts[0].id : '')
                 setData(null)
+                setOpsFindings([])
+                setSelectedCaseDetail(null)
               }}
             >
               <option value="">Select program</option>
@@ -340,6 +576,7 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
               onChange={e => {
                 setCohort(e.target.value)
                 setData(null)
+                setOpsFindings([])
               }}
             >
               <option value="">Select cohort</option>
@@ -374,6 +611,12 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
       <main>
         {tab === 'monitoring' ? (
           <P2Monitoring institution={institution} program={program} cohort={cohort} />
+        ) : tab === 'admin' ? (
+          <P3AdminConfiguration
+            institution={institution}
+            program={program}
+            request={request}
+          />
         ) : <>
         <section className="p1-panel">
           <div className="p1-heading">
@@ -404,19 +647,91 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
             </div>
           )}
 
+          {tab === 'operations' && (
+            <div className="p3-grid">
+              <h3>Cohort findings &amp; verified investigations</h3>
+              {opsFindings.length ? opsFindings.map((finding, idx) => {
+                const inv = (finding.investigation ?? null) as Data | null
+                const expl = (inv?.explanation ?? null) as Data | null
+                const fId = typeof finding.finding_id === 'string' ? finding.finding_id : ''
+                const fRev = typeof finding.revision === 'number' ? String(finding.revision) : '1'
+                return (
+                  <article className="p3-card" key={`${fId}-${idx}`}>
+                    <div className="p1-heading">
+                      <div>
+                        <span className="p1-kicker">
+                          COHORT {show(finding.cohort_name)} · POLICY REV {show(finding.policy_revision)}
+                        </span>
+                        <h4>{show(finding.concern)}</h4>
+                      </div>
+                      <span className={`p3-badge ${finding.coverage_status === 'complete' ? 'ok' : 'warn'}`}>
+                        coverage={show(finding.coverage_status)}
+                      </span>
+                    </div>
+                    <p>
+                      <strong>{show(finding.visible_affected_count)}</strong> affected learners ·{' '}
+                      <strong>{show(finding.open_case_count)}</strong> with open cases ·{' '}
+                      <strong>{show(finding.without_case_count)}</strong> without open case
+                      {finding.visibility_reduced === true && ' (filtered by current access)'}
+                    </p>
+                    {inv && (
+                      <div>
+                        <span className={`p3-badge ${inv.status === 'validated' ? 'ok' : 'warn'}`}>
+                          Investigation: {show(inv.status)} · provider_executed={show(inv.provider_executed)}
+                        </span>
+                        {expl && (
+                          <>
+                            <p>{show(expl.summary)}</p>
+                            {Array.isArray(expl.reasons) && expl.reasons.length > 0 && (
+                              <ul className="p3-list">
+                                {(expl.reasons as string[]).map((r, rIdx) => (
+                                  <li key={rIdx}>{r}</li>
+                                ))}
+                              </ul>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
+                    {fId && (
+                      <div className="p1-actions">
+                        <button
+                          className="p1-primary"
+                          type="button"
+                          disabled={loading}
+                          onClick={() => {
+                            setTab('findings')
+                            setFindingId(fId)
+                            setFindingRevision(fRev)
+                            void loadMembersById(fId, fRev)
+                          }}
+                        >
+                          Inspect affected learners →
+                        </button>
+                      </div>
+                    )}
+                  </article>
+                )
+              }) : (
+                <p className="p1-muted">No cohort findings available in your current scope.</p>
+              )}
+            </div>
+          )}
+
           {items ? (
             <div className="p1-table-wrap">
               <table>
                 <thead><tr>
                   {Object.keys((items[0] && typeof items[0] === 'object' ? items[0] : { result: '' }) as Data)
                     .map(key => <th key={key}>{key.replaceAll('_', ' ')}</th>)}
-                  {tab === 'findings' && <th>Action</th>}
+                  {(tab === 'findings' || tab === 'cases' || tab === 'agent_runs') && <th>Action</th>}
                 </tr></thead>
                 <tbody>
                   {items.length ? items.map((item, i) => {
                     const row = item as Data
                     const rowFindingId = typeof row.finding_id === 'string' ? row.finding_id : ''
                     const rowRevision = typeof row.revision === 'number' ? String(row.revision) : '1'
+                    const rowId = typeof row.id === 'string' ? row.id : ''
                     return (
                       <tr key={i}>
                         {Object.entries(row).map(([key, value]) => (
@@ -439,17 +754,126 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
                             </button>
                           </td>
                         )}
+                        {tab === 'cases' && (
+                          <td>
+                            <button
+                              className="p1-secondary"
+                              type="button"
+                              disabled={!rowId || loading}
+                              onClick={() => void inspectCase(rowId)}
+                            >
+                              Inspect brief
+                            </button>
+                          </td>
+                        )}
+                        {tab === 'agent_runs' && (
+                          <td>
+                            <button
+                              className="p1-secondary"
+                              type="button"
+                              disabled={!rowId || loading}
+                              onClick={() => void inspectAgentRun(rowId)}
+                            >
+                              Inspect run
+                            </button>
+                          </td>
+                        )}
                       </tr>
                     )
-                  }) : <tr><td colSpan={tab === 'findings' ? 12 : 11}>No records returned.</td></tr>}
+                  }) : <tr><td colSpan={13}>No records returned.</td></tr>}
                 </tbody>
               </table>
             </div>
-          ) : data !== null ? <pre className="p1-json">{JSON.stringify(data, null, 2)}</pre>
-            : <p className="p1-muted">Connect with an authorized account to load real records.</p>}
+          ) : (data !== null && tab !== 'operations') ? <pre className="p1-json">{JSON.stringify(data, null, 2)}</pre>
+            : (tab !== 'operations' && <p className="p1-muted">Connect with an authorized account to load real records.</p>)}
 
           {record?.scope_rechecked === true && <p className="p1-muted">Current access scope rechecked by backend.</p>}
         </section>
+
+        {tab === 'agent_runs' && selectedRunDetail && (
+          <section className="p1-panel">
+            <span className="p1-kicker">RESTRICTED OPERATIONS VIEW</span>
+            <h2>AgentRun Detail · {show(selectedRunDetail.id)}</h2>
+            <p>
+              <strong>Capability:</strong> {show(selectedRunDetail.capability)} ·{' '}
+              <strong>Status:</strong> {show(selectedRunDetail.status)} ·{' '}
+              <strong>Provider executed:</strong> {show(selectedRunDetail.provider_executed)}
+            </p>
+            {selectedRunDetail.trace_visible === true ? (
+              <pre className="p1-json">{JSON.stringify(selectedRunDetail, null, 2)}</pre>
+            ) : (
+              <p className="p1-muted">
+                Restricted diagnostic trace fields are hidden unless you hold
+                technical_operator or configuration_administrator access.
+              </p>
+            )}
+          </section>
+        )}
+
+        {tab === 'cases' && selectedCaseDetail && (
+          <section className="p1-panel">
+            <span className="p1-kicker">CASE DETAIL &amp; EVIDENCE-LINKED BRIEF</span>
+            <h2>Case {show((selectedCaseDetail.case as Data | undefined)?.id)}</h2>
+            <p>
+              <strong>Concern:</strong> {show((selectedCaseDetail.case as Data | undefined)?.concern)} ·{' '}
+              <strong>Status:</strong> {show((selectedCaseDetail.case as Data | undefined)?.status)} ·{' '}
+              <strong>Revision:</strong> {show((selectedCaseDetail.case as Data | undefined)?.revision)}
+            </p>
+
+            <h3>Associated AgentRuns</h3>
+            {asArray(selectedCaseDetail.agent_runs).length ? (
+              <div className="p1-table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Run ID</th>
+                      <th>Trigger rev</th>
+                      <th>Status</th>
+                      <th>Provider executed</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {asArray(selectedCaseDetail.agent_runs).map((runRow, idx) => (
+                      <tr key={idx}>
+                        <td>{show(runRow.id)}</td>
+                        <td>{show(runRow.trigger_revision)}</td>
+                        <td>{show(runRow.status)}</td>
+                        <td>{show(runRow.provider_executed)}</td>
+                        <td>
+                          <button
+                            className="p1-primary"
+                            type="button"
+                            disabled={loading || typeof runRow.id !== 'string'}
+                            onClick={() => void prepareBriefForRun(
+                              String(runRow.id),
+                              String(runRow.program_id ?? program),
+                            )}
+                          >
+                            Prepare CaseBrief
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="p1-muted">No preparation AgentRuns recorded for this case yet.</p>
+            )}
+
+            <h3>Persisted CaseBriefs</h3>
+            <div className="p3-grid">
+              {asArray(selectedCaseDetail.briefs).length ? (
+                asArray(selectedCaseDetail.briefs).map((b, idx) => (
+                  <BriefDisplay key={String(b.id ?? idx)} brief={b} />
+                ))
+              ) : (
+                <p className="p1-muted">No CaseBrief has been prepared for this case yet.</p>
+              )}
+            </div>
+          </section>
+        )}
 
         {tab === 'cases' && (
           <div className="p1-two">
@@ -476,6 +900,38 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
           </div>
         )}
 
+        {tab === 'cases' && (
+          <section className="p1-panel">
+            <span className="p1-kicker">P3 · LEARNER CASE PREPARATION (DIRECT LOOKUP)</span>
+            <h2>Evidence-linked CaseBrief</h2>
+            <form className="p1-inline" onSubmit={prepareCaseBrief}>
+              <label>Agent Run UUID
+                <input required value={briefRunId}
+                  onChange={e => setBriefRunId(e.target.value)} />
+              </label>
+              <button className="p1-primary"
+                disabled={loading || !authenticated || !institution || !program}>
+                Prepare CaseBrief
+              </button>
+            </form>
+            <form className="p1-inline" onSubmit={retrieveCaseBrief}>
+              <label>CaseBrief UUID
+                <input required value={briefId}
+                  onChange={e => setBriefId(e.target.value)} />
+              </label>
+              <button className="p1-primary"
+                disabled={loading || !authenticated || !institution}>
+                Retrieve CaseBrief
+              </button>
+            </form>
+            {caseBrief && <BriefDisplay brief={caseBrief} />}
+            <p className="p1-muted">
+              CaseBriefs are deterministic and immutable. Current access is
+              rechecked by the backend. This workflow does not perform
+              autonomous case actions.
+            </p>
+          </section>
+        )}
         {tab === 'findings' && (
           <section className="p1-panel">
             <span className="p1-kicker">FINDING MEMBERSHIP</span><h2>Review visible finding members</h2>
@@ -488,7 +944,7 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
         )}
         </>}
       </main>
-      <footer className="p1-footer">CohortOps P1 · Authenticated API workspace · No synthetic records</footer>
+      <footer className="p1-footer">CohortOps P1–P3 · Authenticated API workspace · No synthetic records</footer>
     </div>
   )
 }

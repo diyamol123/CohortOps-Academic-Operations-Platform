@@ -11,7 +11,10 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from backend.app.db.session import get_db
-from backend.app.models.cases import SupportCase
+from backend.app.models.cases import CaseEvent, FollowUp, SupportCase
+from backend.app.models.case_briefs import CaseBrief
+from backend.app.models.agent_run import AgentRun
+from backend.app.models.agent_run_results import AgentRunResult
 from backend.app.models.interventions import Intervention, OutcomeObservation
 from backend.app.models.proposals import ProposalApproval, ProposalApprovalTarget
 from backend.app.models.findings import FindingRevision, FindingMembership
@@ -66,6 +69,20 @@ from backend.app.services.proposal_approval_service import (
     approve_proposal,
 )
 
+from backend.app.services.case_brief_service import (
+    CaseBriefConflict,
+    CaseBriefNotFound,
+    prepare_case_brief,
+)
+
+from backend.app.services.agent_run_service import (
+    AgentRunError,
+    AgentRunRevisionConflict,
+    AgentRunSubjectNotFound,
+    AgentRunTriggerConflict,
+    enqueue_agent_run,
+)
+
 router = APIRouter(prefix="/api/v1", tags=["P1 Case Operations"])
 
 
@@ -100,6 +117,16 @@ class CaseAction(BaseModel):
     follow_up_title: str | None = None
     follow_up_owner_id: str | None = None
     follow_up_due_at: datetime | None = None
+
+
+class AgentRunCreate(BaseModel):
+    institution_id: UUID
+    program_id: UUID
+    capability: str = Field(min_length=1, max_length=40)
+    subject_id: UUID
+    expected_revision: int = Field(ge=1)
+    trigger_reference: UUID
+    configuration_id: UUID | None = None
 
 
 def _access(session, principal, institution_id):
@@ -1177,6 +1204,711 @@ def learner_profile(
     }
 
 
+def _agent_run_json(run, result, *, include_traces: bool):
+    payload = {
+        "id": str(run.id),
+        "institution_id": str(run.institution_id),
+        "program_id": str(run.program_id),
+        "capability": run.capability,
+        "cohort_id": str(run.cohort_id) if run.cohort_id else None,
+        "case_id": str(run.case_id) if run.case_id else None,
+        "trigger_revision": run.trigger_revision,
+        "status": run.status,
+        "queued_at": run.queued_at.isoformat(),
+        "provider_executed": bool(run.status == "validated" and result is not None),
+        "explanation": result.explanation if result is not None else None,
+        "trace_visible": include_traces,
+        "scope_rechecked": True,
+    }
+    if include_traces:
+        payload.update({
+            "trigger_reference": run.trigger_reference,
+            "configuration_id": (
+                str(run.configuration_id) if run.configuration_id else None
+            ),
+            "configuration_revision": run.configuration_revision,
+            "failure_code": run.failure_code,
+            "started_at": run.started_at.isoformat() if run.started_at else None,
+            "finished_at": run.finished_at.isoformat() if run.finished_at else None,
+            "provider": result.provider if result is not None else None,
+            "deployment": result.deployment if result is not None else None,
+        })
+    return payload
+
+
+def _agent_run_visible(session, access, run) -> tuple[bool, bool]:
+    """Return (is_visible, include_restricted_traces) for an AgentRun."""
+    from backend.app.models.signals import Signal
+
+    include_traces = scope_allows(
+        access,
+        institution_id=run.institution_id,
+        program_id=run.program_id,
+        required_roles={"technical_operator", "configuration_administrator"},
+    )
+    if include_traces:
+        return True, True
+
+    if run.capability == "cohort_investigation" and run.cohort_id is not None:
+        visible_signal = session.execute(
+            _visible_signal_statement(access).where(
+                Signal.institution_id == run.institution_id,
+                Signal.program_id == run.program_id,
+                Signal.cohort_id == run.cohort_id,
+                Signal.enrollment_id.is_(None),
+            ).limit(1)
+        ).scalar_one_or_none()
+        return visible_signal is not None, False
+
+    if run.capability == "learner_case_preparation" and run.case_id is not None:
+        visible_case = session.execute(
+            apply_case_visibility_filter(
+                select(SupportCase.id).where(
+                    SupportCase.id == run.case_id,
+                    SupportCase.institution_id == run.institution_id,
+                    SupportCase.program_id == run.program_id,
+                ),
+                access,
+            ).limit(1)
+        ).scalar_one_or_none()
+        return visible_case is not None, False
+
+    return False, False
+
+
+@router.get("/agent-runs", tags=["P3 Agent Runs"])
+def list_agent_runs(
+    institution_id: UUID,
+    program_id: UUID | None = None,
+    capability: str | None = None,
+    cohort_id: UUID | None = None,
+    case_id: UUID | None = None,
+    limit: int = Query(50, ge=1, le=200),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+    session: Session = Depends(get_db),
+):
+    """List P3 agent runs visible under current authorization; redact traces unless operator."""
+    access = _access(session, principal, institution_id)
+    stmt = select(AgentRun).where(AgentRun.institution_id == institution_id)
+    if program_id is not None:
+        stmt = stmt.where(AgentRun.program_id == program_id)
+    if capability is not None:
+        stmt = stmt.where(AgentRun.capability == capability)
+    if cohort_id is not None:
+        stmt = stmt.where(AgentRun.cohort_id == cohort_id)
+    if case_id is not None:
+        stmt = stmt.where(AgentRun.case_id == case_id)
+
+    candidates = session.scalars(
+        stmt.order_by(AgentRun.queued_at.desc(), AgentRun.id.desc()).limit(limit * 3)
+    ).all()
+
+    visible_rows = []
+    for run in candidates:
+        visible, include_traces = _agent_run_visible(session, access, run)
+        if not visible:
+            continue
+        visible_rows.append((run, include_traces))
+        if len(visible_rows) >= limit:
+            break
+
+    run_ids = [run.id for run, _ in visible_rows]
+    results_by_run = {}
+    if run_ids:
+        for res in session.scalars(
+            select(AgentRunResult).where(
+                AgentRunResult.institution_id == institution_id,
+                AgentRunResult.agent_run_id.in_(run_ids),
+            )
+        ).all():
+            results_by_run[res.agent_run_id] = res
+
+    items = [
+        _agent_run_json(
+            run,
+            results_by_run.get(run.id),
+            include_traces=include_traces,
+        )
+        for run, include_traces in visible_rows
+    ]
+    return {
+        "items": items,
+        "count": len(items),
+        "scope_rechecked": True,
+    }
+
+
+@router.get("/agent-runs/{agent_run_id}", tags=["P3 Agent Runs"])
+def get_agent_run(
+    agent_run_id: UUID,
+    institution_id: UUID,
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+    session: Session = Depends(get_db),
+):
+    """Retrieve one P3 agent run and optional restricted operator trace."""
+    access = _access(session, principal, institution_id)
+    run = session.scalar(
+        select(AgentRun).where(
+            AgentRun.id == agent_run_id,
+            AgentRun.institution_id == institution_id,
+        )
+    )
+    if run is None:
+        raise HTTPException(404, "Resource not found.")
+
+    visible, include_traces = _agent_run_visible(session, access, run)
+    if not visible:
+        raise HTTPException(404, "Resource not found.")
+
+    result = session.scalar(
+        select(AgentRunResult).where(
+            AgentRunResult.institution_id == institution_id,
+            AgentRunResult.agent_run_id == run.id,
+        )
+    )
+    return _agent_run_json(run, result, include_traces=include_traces)
+
+
+@router.get("/cases/{case_id}", tags=["P1 Case Operations"])
+def get_case_detail(
+    case_id: UUID,
+    institution_id: UUID,
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+    session: Session = Depends(get_db),
+):
+    """Return a visible case with history, follow-ups, agent runs, and CaseBriefs."""
+    access = _access(session, principal, institution_id)
+    case = session.execute(
+        apply_case_visibility_filter(
+            select(SupportCase).where(
+                SupportCase.id == case_id,
+                SupportCase.institution_id == institution_id,
+            ),
+            access,
+        )
+    ).scalar_one_or_none()
+    if case is None:
+        raise HTTPException(404, "Resource not found.")
+
+    events = session.scalars(
+        select(CaseEvent)
+        .where(
+            CaseEvent.institution_id == institution_id,
+            CaseEvent.program_id == case.program_id,
+            CaseEvent.case_id == case.id,
+            CaseEvent.revision <= case.revision,
+        )
+        .order_by(CaseEvent.revision.asc())
+    ).all()
+
+    follow_ups = session.scalars(
+        select(FollowUp)
+        .where(
+            FollowUp.institution_id == institution_id,
+            FollowUp.program_id == case.program_id,
+            FollowUp.case_id == case.id,
+        )
+        .order_by(FollowUp.created_at.desc(), FollowUp.id.desc())
+    ).all()
+
+    runs = session.scalars(
+        select(AgentRun)
+        .where(
+            AgentRun.institution_id == institution_id,
+            AgentRun.program_id == case.program_id,
+            AgentRun.case_id == case.id,
+        )
+        .order_by(AgentRun.queued_at.desc(), AgentRun.id.desc())
+    ).all()
+    run_ids = [item.id for item in runs]
+    results_by_run = {}
+    if run_ids:
+        for res in session.scalars(
+            select(AgentRunResult).where(
+                AgentRunResult.institution_id == institution_id,
+                AgentRunResult.agent_run_id.in_(run_ids),
+            )
+        ).all():
+            results_by_run[res.agent_run_id] = res
+
+    include_traces = scope_allows(
+        access,
+        institution_id=institution_id,
+        program_id=case.program_id,
+        required_roles={"technical_operator", "configuration_administrator"},
+    )
+
+    briefs = session.scalars(
+        select(CaseBrief)
+        .where(
+            CaseBrief.institution_id == institution_id,
+            CaseBrief.program_id == case.program_id,
+            CaseBrief.case_id == case.id,
+        )
+        .order_by(CaseBrief.created_at.desc())
+    ).all()
+
+    return {
+        "case": _case_json(case),
+        "events": [
+            {
+                "id": str(ev.id),
+                "revision": ev.revision,
+                "event_type": ev.event_type,
+                "from_status": ev.from_status,
+                "to_status": ev.to_status,
+                "reason": ev.reason,
+                "occurred_at": ev.occurred_at.isoformat(),
+            }
+            for ev in events
+        ],
+        "follow_ups": [_follow_up_json(item) for item in follow_ups],
+        "agent_runs": [
+            _agent_run_json(
+                item,
+                results_by_run.get(item.id),
+                include_traces=include_traces,
+            )
+            for item in runs
+        ],
+        "briefs": [_case_brief_response(brief) for brief in briefs],
+        "scope_rechecked": True,
+    }
+
+
+@router.get("/cases/{case_id}/briefs", tags=["P3 Case Briefs"])
+def list_case_briefs(
+    case_id: UUID,
+    institution_id: UUID,
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+    session: Session = Depends(get_db),
+):
+    """List immutable CaseBriefs for a currently visible case."""
+    access = _access(session, principal, institution_id)
+    case = session.execute(
+        apply_case_visibility_filter(
+            select(SupportCase).where(
+                SupportCase.id == case_id,
+                SupportCase.institution_id == institution_id,
+            ),
+            access,
+        )
+    ).scalar_one_or_none()
+    if case is None:
+        raise HTTPException(404, "Resource not found.")
+
+    briefs = session.scalars(
+        select(CaseBrief)
+        .where(
+            CaseBrief.institution_id == institution_id,
+            CaseBrief.program_id == case.program_id,
+            CaseBrief.case_id == case.id,
+        )
+        .order_by(CaseBrief.created_at.desc())
+    ).all()
+
+    return {
+        "items": [_case_brief_response(brief) for brief in briefs],
+        "count": len(briefs),
+        "scope_rechecked": True,
+    }
+
+
+@router.get("/operations/findings", tags=["P3 Cohort Findings"])
+def list_operations_findings(
+    institution_id: UUID,
+    program_id: UUID | None = None,
+    cohort_id: UUID | None = None,
+    limit: int = Query(50, ge=1, le=200),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+    session: Session = Depends(get_db),
+):
+    """Expose scoped cohort findings and investigation summaries for Operations."""
+    from sqlalchemy import and_, func
+    from backend.app.models.academic import Cohort
+    from backend.app.models.signals import Signal
+
+    access = _access(session, principal, institution_id)
+    stmt = _visible_signal_statement(access)
+    if program_id is not None:
+        stmt = stmt.where(Signal.program_id == program_id)
+    if cohort_id is not None:
+        stmt = stmt.where(
+            or_(
+                Signal.cohort_id == cohort_id,
+                Signal.enrollment_id.in_(
+                    select(Enrollment.id).where(
+                        Enrollment.institution_id == institution_id,
+                        Enrollment.cohort_id == cohort_id,
+                    )
+                ),
+            )
+        )
+
+    signals = session.scalars(
+        stmt.order_by(Signal.measured_at.desc(), Signal.id.desc()).limit(limit)
+    ).all()
+
+    if not signals:
+        return {"items": [], "count": 0, "scope_rechecked": True}
+
+    cohort_ids = {s.cohort_id for s in signals if s.cohort_id is not None}
+    cohorts = {
+        c.id: c
+        for c in session.scalars(
+            select(Cohort).where(
+                Cohort.institution_id == institution_id,
+                Cohort.id.in_(cohort_ids),
+            )
+        ).all()
+    } if cohort_ids else {}
+
+    signal_ids = [s.id for s in signals]
+    revisions = session.scalars(
+        select(FindingRevision)
+        .where(
+            FindingRevision.institution_id == institution_id,
+            FindingRevision.triggering_signal_id.in_(signal_ids),
+        )
+        .order_by(FindingRevision.revision.desc())
+    ).all()
+    rev_by_signal = {}
+    for rev in revisions:
+        rev_by_signal.setdefault(rev.triggering_signal_id, rev)
+
+    visible_enrollments = _visible_enrollment_statement(access)
+    runs_by_signal = {}
+    run_rows = session.scalars(
+        select(AgentRun)
+        .where(
+            AgentRun.institution_id == institution_id,
+            AgentRun.capability == "cohort_investigation",
+            AgentRun.trigger_reference.in_([str(sid) for sid in signal_ids]),
+        )
+        .order_by(AgentRun.queued_at.desc())
+    ).all()
+    for run in run_rows:
+        runs_by_signal.setdefault(run.trigger_reference, run)
+
+    run_ids = [r.id for r in runs_by_signal.values()]
+    results_by_run = {}
+    if run_ids:
+        for res in session.scalars(
+            select(AgentRunResult).where(
+                AgentRunResult.institution_id == institution_id,
+                AgentRunResult.agent_run_id.in_(run_ids),
+            )
+        ).all():
+            results_by_run[res.agent_run_id] = res
+
+    items = []
+    for sig in signals:
+        rev = rev_by_signal.get(sig.id)
+        if sig.cohort_id is None and rev is None:
+            continue
+        cohort = cohorts.get(sig.cohort_id) if sig.cohort_id is not None else None
+        total_members = 0
+        visible_member_ids = []
+        open_case_enrollments = 0
+        if rev is not None:
+            membership_filter = [
+                FindingMembership.institution_id == institution_id,
+                FindingMembership.program_id == rev.program_id,
+                FindingMembership.finding_id == rev.finding_id,
+                FindingMembership.finding_revision == rev.revision,
+            ]
+            total_members = session.scalar(
+                select(func.count()).select_from(FindingMembership).where(*membership_filter)
+            ) or 0
+            visible_member_ids = session.scalars(
+                select(FindingMembership.enrollment_id).where(
+                    *membership_filter,
+                    FindingMembership.enrollment_id.in_(visible_enrollments),
+                )
+            ).all()
+            if visible_member_ids:
+                visible_cases = apply_case_visibility_filter(
+                    select(SupportCase.enrollment_id).where(
+                        SupportCase.institution_id == institution_id,
+                        SupportCase.program_id == rev.program_id,
+                        SupportCase.enrollment_id.in_(visible_member_ids),
+                        SupportCase.status != "resolved",
+                    ),
+                    access,
+                ).subquery()
+                open_case_enrollments = session.scalar(
+                    select(func.count(func.distinct(visible_cases.c.enrollment_id)))
+                ) or 0
+
+        visible_count = len(visible_member_ids)
+        run = runs_by_signal.get(str(sig.id))
+        result = results_by_run.get(run.id) if run is not None else None
+        is_operator = scope_allows(
+            access,
+            institution_id=institution_id,
+            program_id=sig.program_id,
+            required_roles={"technical_operator", "configuration_administrator"},
+        )
+
+        items.append({
+            "signal_id": str(sig.id),
+            "finding_id": str(rev.finding_id) if rev is not None else None,
+            "revision": rev.revision if rev is not None else None,
+            "program_id": str(sig.program_id),
+            "cohort_id": str(sig.cohort_id),
+            "cohort_name": cohort.name if cohort is not None else None,
+            "concern": sig.concern,
+            "measured_at": sig.measured_at.isoformat(),
+            "coverage_status": sig.coverage_status,
+            "policy_revision": sig.policy_revision,
+            "source_watermark": sig.source_watermark,
+            "evidence_links": rev.evidence_links if rev is not None else [],
+            "visible_affected_count": visible_count,
+            "visibility_reduced": visible_count < total_members,
+            "open_case_count": open_case_enrollments,
+            "without_case_count": max(0, visible_count - open_case_enrollments),
+            "investigation": (
+                _agent_run_json(run, result, include_traces=is_operator)
+                if run is not None
+                else None
+            ),
+        })
+
+    return {
+        "items": items,
+        "count": len(items),
+        "scope_rechecked": True,
+    }
+
+
+@router.post("/agent-runs", status_code=202, tags=["P3 Agent Runs"])
+def create_agent_run(
+    payload: AgentRunCreate,
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+    session: Session = Depends(get_db),
+):
+    """Create a scope-authorized, idempotent P3 run record.
+
+    This endpoint only enqueues a durable record. It does not execute a
+    provider, consume workload quota, or return generated learner content.
+    """
+    from backend.app.models.signals import Signal
+
+    access = _access(session, principal, payload.institution_id)
+
+    if payload.capability == "cohort_investigation":
+        visible_signal = session.execute(
+            _visible_signal_statement(access).where(
+                Signal.id == payload.trigger_reference,
+                Signal.institution_id == payload.institution_id,
+                Signal.program_id == payload.program_id,
+                Signal.cohort_id == payload.subject_id,
+                Signal.enrollment_id.is_(None),
+            ).limit(1)
+        ).scalar_one_or_none()
+
+        if visible_signal is None:
+            session.rollback()
+            raise HTTPException(404, "Resource not found.")
+
+    elif payload.capability == "learner_case_preparation":
+        visible_case = session.execute(
+            apply_case_visibility_filter(
+                select(SupportCase).where(
+                    SupportCase.id == payload.subject_id,
+                    SupportCase.institution_id == payload.institution_id,
+                    SupportCase.program_id == payload.program_id,
+                ),
+                access,
+            ).limit(1)
+        ).scalar_one_or_none()
+
+        if visible_case is None:
+            session.rollback()
+            raise HTTPException(404, "Resource not found.")
+
+    else:
+        session.rollback()
+        raise HTTPException(422, "Unsupported P3 agent capability.")
+
+    try:
+        run = enqueue_agent_run(
+            session,
+            institution_id=payload.institution_id,
+            program_id=payload.program_id,
+            capability=payload.capability,
+            subject_id=payload.subject_id,
+            expected_revision=payload.expected_revision,
+            trigger_reference=str(payload.trigger_reference),
+            configuration_id=payload.configuration_id,
+        )
+        session.commit()
+
+    except AgentRunSubjectNotFound as exc:
+        session.rollback()
+        raise HTTPException(404, "Resource not found.") from exc
+
+    except AgentRunRevisionConflict as exc:
+        session.rollback()
+        raise HTTPException(409, "Subject revision has changed.") from exc
+
+    except AgentRunTriggerConflict as exc:
+        session.rollback()
+        raise HTTPException(409, "A run already exists for a different trigger.") from exc
+
+    except AgentRunError as exc:
+        session.rollback()
+        raise HTTPException(409, "The agent run could not be enqueued.") from exc
+
+    except ValueError as exc:
+        session.rollback()
+        raise HTTPException(422, "Invalid agent-run request.") from exc
+
+    except Exception:
+        session.rollback()
+        raise
+
+    return {
+        "id": str(run.id),
+        "institution_id": str(run.institution_id),
+        "program_id": str(run.program_id),
+        "capability": run.capability,
+        "cohort_id": str(run.cohort_id) if run.cohort_id else None,
+        "case_id": str(run.case_id) if run.case_id else None,
+        "trigger_revision": run.trigger_revision,
+        "configuration_id": (
+            str(run.configuration_id) if run.configuration_id else None
+        ),
+        "configuration_revision": run.configuration_revision,
+        "status": run.status,
+        "failure_code": run.failure_code,
+        "queued_at": run.queued_at.isoformat(),
+        "provider_executed": False,
+        "scope_rechecked": True,
+    }
+
+
+def _case_brief_response(brief):
+    return {
+        "id": str(brief.id),
+        "institution_id": str(brief.institution_id),
+        "program_id": str(brief.program_id),
+        "case_id": str(brief.case_id),
+        "agent_run_id": str(brief.agent_run_id),
+        "case_revision": brief.case_revision,
+        "generation_mode": brief.generation_mode,
+        "brief_content": brief.brief_content,
+        "evidence_refs": brief.evidence_refs,
+        "created_at": brief.created_at.isoformat(),
+        "provider_executed": bool(brief.brief_content.get("provider_executed")),
+        "scope_rechecked": True,
+    }
+
+
+@router.post(
+    "/agent-runs/{agent_run_id}/case-brief",
+    status_code=201,
+    tags=["P3 Case Briefs"],
+)
+def create_case_brief(
+    agent_run_id: UUID,
+    institution_id: UUID,
+    program_id: UUID,
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+    session: Session = Depends(get_db),
+):
+    """Prepare or replay a deterministic brief for a visible learner case."""
+
+    access = _access(session, principal, institution_id)
+
+    run = session.scalar(
+        select(AgentRun).where(
+            AgentRun.id == agent_run_id,
+            AgentRun.institution_id == institution_id,
+            AgentRun.program_id == program_id,
+        )
+    )
+    if run is None or run.case_id is None:
+        session.rollback()
+        raise HTTPException(404, "Resource not found.")
+
+    visible_case = session.execute(
+        apply_case_visibility_filter(
+            select(SupportCase.id).where(
+                SupportCase.id == run.case_id,
+                SupportCase.institution_id == institution_id,
+                SupportCase.program_id == program_id,
+            ),
+            access,
+        ).limit(1)
+    ).scalar_one_or_none()
+
+    if visible_case is None:
+        session.rollback()
+        raise HTTPException(404, "Resource not found.")
+
+    try:
+        brief = prepare_case_brief(
+            session,
+            agent_run_id=agent_run_id,
+            institution_id=institution_id,
+            program_id=program_id,
+        )
+        session.commit()
+        session.refresh(brief)
+    except CaseBriefNotFound as exc:
+        session.rollback()
+        raise HTTPException(404, "Resource not found.") from exc
+    except CaseBriefConflict as exc:
+        session.rollback()
+        raise HTTPException(409, "Case brief is not eligible for preparation.") from exc
+    except Exception:
+        session.rollback()
+        raise
+
+    return _case_brief_response(brief)
+
+
+@router.get(
+    "/case-briefs/{brief_id}",
+    tags=["P3 Case Briefs"],
+)
+def get_case_brief(
+    brief_id: UUID,
+    institution_id: UUID,
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+    session: Session = Depends(get_db),
+):
+    """Retrieve an immutable brief after rechecking current case visibility."""
+
+    access = _access(session, principal, institution_id)
+
+    brief = session.scalar(
+        select(CaseBrief).where(
+            CaseBrief.id == brief_id,
+            CaseBrief.institution_id == institution_id,
+        )
+    )
+    if brief is None:
+        raise HTTPException(404, "Resource not found.")
+
+    visible_case = session.execute(
+        apply_case_visibility_filter(
+            select(SupportCase.id).where(
+                SupportCase.id == brief.case_id,
+                SupportCase.institution_id == brief.institution_id,
+                SupportCase.program_id == brief.program_id,
+            ),
+            access,
+        ).limit(1)
+    ).scalar_one_or_none()
+
+    if visible_case is None:
+        raise HTTPException(404, "Resource not found.")
+
+    return _case_brief_response(brief)
+
+
 @router.get("/findings")
 def list_findings(
     institution_id: UUID,
@@ -2220,6 +2952,7 @@ def list_outcomes(
 from backend.app.models.configuration import (
     Configuration,
     ConfigurationRevision,
+    ConfigurationEvent,
 )
 from backend.app.services.configuration_service import (
     create_configuration,
@@ -2227,6 +2960,8 @@ from backend.app.services.configuration_service import (
     test_configuration,
     publish_configuration,
     rollback_configuration,
+    approve_model_provider,
+    revoke_model_provider,
 )
 
 
@@ -2249,10 +2984,21 @@ class ConfigurationDraftUpdate(BaseModel):
     expected_revision: int = Field(ge=1)
     content: dict
     credential_binding: str | None = None
+    preserve_credential_binding: bool = False
 
 
 class ConfigurationRevisionCommand(BaseModel):
     expected_revision: int = Field(ge=1)
+
+
+class ProviderApprovalCommand(BaseModel):
+    expected_revision: int = Field(ge=1)
+    expires_at: datetime | None = None
+
+
+class ProviderRevocationCommand(BaseModel):
+    expected_revision: int = Field(ge=1)
+    reason: str = Field(min_length=1, max_length=500)
 
 
 class ConfigurationRollbackCommand(BaseModel):
@@ -2468,6 +3214,7 @@ def update_configuration_draft_api(
             expected_revision=payload.expected_revision,
             content=payload.content,
             credential_binding=payload.credential_binding,
+            preserve_credential_binding=payload.preserve_credential_binding,
         )
         session.commit()
         return {
@@ -2509,6 +3256,80 @@ def test_configuration_api(
             "revision": revision.revision,
             "status": revision.status,
             "test_result": revision.test_result,
+        }
+    except HTTPException:
+        session.rollback()
+        raise
+    except (PermissionError, LookupError, ValueError) as error:
+        _configuration_error(session, error)
+
+
+@router.post("/configurations/{configuration_id}/provider-approval")
+def approve_model_provider_api(
+    configuration_id: UUID,
+    payload: ProviderApprovalCommand,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    try:
+        config = session.get(Configuration, configuration_id)
+        if config is None:
+            raise HTTPException(404, "Resource not found.")
+
+        access = _access(session, principal, config.institution_id)
+        event = approve_model_provider(
+            session,
+            access=access,
+            actor_id=principal.user_id,
+            configuration_id=configuration_id,
+            expected_revision=payload.expected_revision,
+            expires_at=payload.expires_at,
+        )
+        session.commit()
+        return {
+            "approval_event_id": str(event.id),
+            "configuration_id": str(event.configuration_id),
+            "revision": event.configuration_revision,
+            "action": event.action,
+            "content_hash": event.content_hash,
+            "decision_at": event.decision_at,
+            "expires_at": event.expires_at,
+        }
+    except HTTPException:
+        session.rollback()
+        raise
+    except (PermissionError, LookupError, ValueError) as error:
+        _configuration_error(session, error)
+
+
+@router.post("/configurations/{configuration_id}/provider-revocation")
+def revoke_model_provider_api(
+    configuration_id: UUID,
+    payload: ProviderRevocationCommand,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    try:
+        config = session.get(Configuration, configuration_id)
+        if config is None:
+            raise HTTPException(404, "Resource not found.")
+
+        access = _access(session, principal, config.institution_id)
+        event = revoke_model_provider(
+            session,
+            access=access,
+            actor_id=principal.user_id,
+            configuration_id=configuration_id,
+            expected_revision=payload.expected_revision,
+            reason=payload.reason,
+        )
+        session.commit()
+        return {
+            "approval_event_id": str(event.id),
+            "configuration_id": str(event.configuration_id),
+            "revision": event.configuration_revision,
+            "action": event.action,
+            "decision_at": event.decision_at,
         }
     except HTTPException:
         session.rollback()
@@ -2583,6 +3404,131 @@ def rollback_configuration_api(
         raise
     except (PermissionError, LookupError, ValueError) as error:
         _configuration_error(session, error)
+
+
+
+@router.get("/configurations/{configuration_id}/revisions")
+def list_configuration_revisions(
+    configuration_id: UUID,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    config = session.get(Configuration, configuration_id)
+    if config is None:
+        raise HTTPException(404, "Resource not found.")
+
+    access = _access(session, principal, config.institution_id)
+    if not scope_allows(
+        access,
+        institution_id=config.institution_id,
+        program_id=config.program_id,
+        required_roles={"configuration_administrator"},
+    ):
+        raise HTTPException(404, "Resource not found.")
+
+    revisions = session.scalars(
+        select(ConfigurationRevision)
+        .where(
+            ConfigurationRevision.configuration_id == config.id,
+            ConfigurationRevision.institution_id == config.institution_id,
+            ConfigurationRevision.program_id == config.program_id,
+        )
+        .order_by(ConfigurationRevision.revision.desc())
+    ).all()
+
+    return {
+        "items": [
+            {
+                "revision": row.revision,
+                "status": row.status,
+                "content": row.content,
+                "content_hash": row.content_hash,
+                "has_credential_binding": bool(row.credential_binding),
+                "tested_at": row.tested_at.isoformat() if row.tested_at else None,
+                "tested_by": str(row.tested_by) if row.tested_by else None,
+                "test_result": row.test_result,
+                "created_at": row.created_at.isoformat(),
+                "created_by": str(row.created_by),
+            }
+            for row in revisions
+        ],
+        "count": len(revisions),
+    }
+
+
+@router.get("/configurations/{configuration_id}/events")
+def list_configuration_events(
+    configuration_id: UUID,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    from backend.app.models.provider_approval import ProviderApprovalEvent
+
+    config = session.get(Configuration, configuration_id)
+    if config is None:
+        raise HTTPException(404, "Resource not found.")
+
+    access = _access(session, principal, config.institution_id)
+    if not scope_allows(
+        access,
+        institution_id=config.institution_id,
+        program_id=config.program_id,
+        required_roles={"configuration_administrator"},
+    ):
+        raise HTTPException(404, "Resource not found.")
+
+    events = session.scalars(
+        select(ConfigurationEvent)
+        .where(
+            ConfigurationEvent.configuration_id == config.id,
+            ConfigurationEvent.institution_id == config.institution_id,
+            ConfigurationEvent.program_id == config.program_id,
+        )
+    ).all()
+
+    approval_events = session.scalars(
+        select(ProviderApprovalEvent)
+        .where(
+            ProviderApprovalEvent.configuration_id == config.id,
+            ProviderApprovalEvent.institution_id == config.institution_id,
+            ProviderApprovalEvent.program_id == config.program_id,
+        )
+    ).all()
+
+    combined = [
+        (
+            row.decision_at,
+            str(row.id),
+            {
+                "revision": row.revision,
+                "actor_id": str(row.actor_id),
+                "action": row.action,
+                "correlation_id": str(row.correlation_id),
+                "decision_at": row.decision_at.isoformat(),
+            },
+        )
+        for row in events
+    ]
+    combined.extend(
+        (
+            row.decision_at,
+            str(row.id),
+            {
+                "revision": row.configuration_revision,
+                "actor_id": str(row.actor_id),
+                "action": f"provider_{row.action}",
+                "correlation_id": str(row.correlation_id),
+                "decision_at": row.decision_at.isoformat(),
+            },
+        )
+        for row in approval_events
+    )
+    combined.sort(key=lambda item: (item[0], item[1]), reverse=True)
+
+    return {
+        "items": [item[2] for item in combined],
+        "count": len(combined),
+    }
 
 
 # ---------------------------------------------------------------------------

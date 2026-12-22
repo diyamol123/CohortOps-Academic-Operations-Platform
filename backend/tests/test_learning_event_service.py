@@ -483,6 +483,7 @@ def test_rejects_cross_institution_signal_target(signal_context):
 # ============================================================
 
 from backend.app.models.cases import CaseEvent, FollowUp, SupportCase
+from backend.app.models.p3_trigger_outbox import P3TriggerOutbox
 from backend.app.services.case_service import (
     ActiveCaseConflict,
     CaseNotFound,
@@ -517,6 +518,11 @@ def case_context(event_context):
         session.execute(
             delete(FollowUp).where(
                 FollowUp.institution_id == event_context["institution"]
+            )
+        )
+        session.execute(
+            delete(P3TriggerOutbox).where(
+                P3TriggerOutbox.institution_id == event_context["institution"]
             )
         )
         session.execute(

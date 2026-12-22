@@ -2,13 +2,14 @@
 
 from contextlib import nullcontext
 from datetime import datetime, timezone
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5, NAMESPACE_URL
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.app.models.cases import CaseEvent, FollowUp, SupportCase
+from backend.app.models.p3_trigger_outbox import P3TriggerOutbox
 
 
 class CaseError(Exception):
@@ -46,6 +47,105 @@ def _transaction(session: Session):
 
 def _now():
     return datetime.now(timezone.utc)
+
+
+def _add_case_preparation_outbox(session, case, event):
+    session.add(
+        P3TriggerOutbox(
+            institution_id=case.institution_id,
+            program_id=case.program_id,
+            case_id=case.id,
+            source_event_id=event.id,
+            trigger_revision=event.revision,
+            capability="learner_case_preparation",
+            status="deferred",
+            defer_reason="provider_approval_required",
+        )
+    )
+    session.flush()
+
+
+
+def record_case_evidence_update(
+    session: Session,
+    *,
+    institution_id: UUID,
+    program_id: UUID,
+    enrollment_id: UUID,
+    learning_event_revision_ids: list[UUID],
+    actor_id: str = "connector-evidence-worker",
+    correlation_id: UUID | None = None,
+) -> int:
+    """Append one auditable evidence update per active case and enqueue P3.
+
+    Revision IDs are sorted and incorporated into a deterministic event ID.
+    Replaying the same evidence batch therefore cannot create another event
+    or outbox record for the same case.
+    """
+    revision_ids = sorted(
+        {UUID(str(value)) for value in learning_event_revision_ids},
+        key=str,
+    )
+    if not revision_ids:
+        return 0
+
+    created = 0
+    with _transaction(session):
+        cases = session.execute(
+            select(SupportCase)
+            .where(
+                SupportCase.institution_id == institution_id,
+                SupportCase.program_id == program_id,
+                SupportCase.enrollment_id == enrollment_id,
+                SupportCase.status != "resolved",
+            )
+            .order_by(SupportCase.id)
+            .with_for_update()
+        ).scalars().all()
+
+        revision_key = ",".join(str(value) for value in revision_ids)
+
+        for case in cases:
+            event_id = uuid5(
+                NAMESPACE_URL,
+                f"cohortops:evidence-update:{case.id}:{revision_key}",
+            )
+
+            # Check after locking the case so concurrent replays serialize.
+            existing = session.scalar(
+                select(CaseEvent.id).where(CaseEvent.id == event_id)
+            )
+            if existing is not None:
+                continue
+
+            case.revision += 1
+            event = CaseEvent(
+                id=event_id,
+                institution_id=case.institution_id,
+                program_id=case.program_id,
+                case_id=case.id,
+                revision=case.revision,
+                event_type="evidence_updated",
+                from_status=case.status,
+                to_status=case.status,
+                actor_id=actor_id,
+                reason="Material learning evidence updated by connector refresh.",
+                event_data={
+                    "learning_event_revision_ids": [
+                        str(value) for value in revision_ids
+                    ],
+                    "source_event_count": len(revision_ids),
+                    "correlation_id": (
+                        str(correlation_id) if correlation_id else None
+                    ),
+                },
+            )
+            session.add(event)
+            session.flush()
+            _add_case_preparation_outbox(session, case, event)
+            created += 1
+
+    return created
 
 
 def _case_query(case_id, institution_id, program_id):
@@ -94,25 +194,25 @@ def create_support_case(
             session.add(case)
             session.flush()
 
-            session.add(
-                CaseEvent(
-                    id=uuid4(),
-                    institution_id=institution_id,
-                    program_id=program_id,
-                    case_id=case_id,
-                    revision=1,
-                    event_type="case_created",
-                    from_status=None,
-                    to_status="new",
-                    actor_id=actor_id,
-                    event_data=(
-                        {"correlation_id": str(correlation_id)}
-                        if correlation_id else {}
-                    ),
-                    occurred_at=_now(),
-                )
+            case_event = CaseEvent(
+                id=uuid4(),
+                institution_id=institution_id,
+                program_id=program_id,
+                case_id=case_id,
+                revision=1,
+                event_type="case_created",
+                from_status=None,
+                to_status="new",
+                actor_id=actor_id,
+                event_data=(
+                    {"correlation_id": str(correlation_id)}
+                    if correlation_id else {}
+                ),
+                occurred_at=_now(),
             )
+            session.add(case_event)
             session.flush()
+
 
         return case
 
@@ -222,23 +322,25 @@ def apply_case_action(
         case.revision += 1
         case.updated_at = _now()
 
-        session.add(
-            CaseEvent(
-                id=uuid4(),
-                institution_id=institution_id,
-                program_id=program_id,
-                case_id=case.id,
-                revision=case.revision,
-                event_type=action,
-                from_status=old_status,
-                to_status=case.status,
-                actor_id=actor_id,
-                reason=reason,
-                event_data=event_data,
-                occurred_at=_now(),
-            )
+        case_event = CaseEvent(
+            id=uuid4(),
+            institution_id=institution_id,
+            program_id=program_id,
+            case_id=case.id,
+            revision=case.revision,
+            event_type=action,
+            from_status=old_status,
+            to_status=case.status,
+            actor_id=actor_id,
+            reason=reason,
+            event_data=event_data,
+            occurred_at=_now(),
         )
+        session.add(case_event)
         session.flush()
+
+        if action == "assign":
+            _add_case_preparation_outbox(session, case, case_event)
 
     return case
 
@@ -305,28 +407,28 @@ def create_follow_up(
         case.revision += 1
         case.updated_at = _now()
 
-        session.add(
-            CaseEvent(
-                id=uuid4(),
-                institution_id=institution_id,
-                program_id=program_id,
-                case_id=case.id,
-                revision=case.revision,
-                event_type="follow_up_scheduled",
-                from_status=old_status,
-                to_status="awaiting_follow_up",
-                actor_id=actor_id,
-                event_data={
-                    "follow_up_id": str(follow_up_id),
-                    **(
-                        {"correlation_id": str(correlation_id)}
-                        if correlation_id else {}
-                    ),
-                },
-                occurred_at=_now(),
-            )
+        case_event = CaseEvent(
+            id=uuid4(),
+            institution_id=institution_id,
+            program_id=program_id,
+            case_id=case.id,
+            revision=case.revision,
+            event_type="follow_up_scheduled",
+            from_status=old_status,
+            to_status="awaiting_follow_up",
+            actor_id=actor_id,
+            event_data={
+                "follow_up_id": str(follow_up_id),
+                **(
+                    {"correlation_id": str(correlation_id)}
+                    if correlation_id else {}
+                ),
+            },
+            occurred_at=_now(),
         )
+        session.add(case_event)
         session.flush()
+        _add_case_preparation_outbox(session, case, case_event)
 
     return follow_up
 

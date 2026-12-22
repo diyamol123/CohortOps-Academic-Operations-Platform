@@ -107,6 +107,7 @@ class WorkloadQuotaUsage(Base):
     )
 
     __table_args__ = (
+        UniqueConstraint("institution_id", "id", name="uq_quota_usage_institution_id"),
         ForeignKeyConstraint(
             ["institution_id", "policy_id"],
             [

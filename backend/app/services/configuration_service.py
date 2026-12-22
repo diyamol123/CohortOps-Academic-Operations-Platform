@@ -117,6 +117,102 @@ def _validate_connector_mappings(content):
         )
 
 
+
+MODEL_CAPABILITIES = {
+    "cohort_investigation",
+    "learner_case_preparation",
+}
+
+MODEL_DATA_CATEGORIES = {
+    "cohort_metrics",
+    "cohort_membership",
+    "activity_timeline",
+    "redacted_notes",
+    "case_history",
+    "intervention_outcomes",
+}
+
+
+def _validate_model_profile(content, program_id):
+    """Validate a disabled P3 model profile without contacting a provider."""
+    import re
+
+    if not isinstance(content, dict):
+        raise ValueError("Model configuration content must be an object.")
+
+    required = {
+        "provider",
+        "deployment",
+        "enabled",
+        "allowed_capabilities",
+        "program_scope",
+        "data_categories",
+        "timeout_seconds",
+        "max_tool_calls",
+        "max_context_items",
+    }
+
+    if set(content) != required:
+        raise ValueError("Model profile fields do not match the supported schema.")
+
+    identifier_pattern = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,99}")
+
+    for field in ("provider", "deployment"):
+        value = content[field]
+        if not isinstance(value, str) or not identifier_pattern.fullmatch(value):
+            raise ValueError(f"Model profile {field} is invalid.")
+
+    if not isinstance(content["enabled"], bool):
+        raise ValueError("Model profile enabled must be a boolean.")
+
+    capabilities = content["allowed_capabilities"]
+    if (
+        not isinstance(capabilities, list)
+        or not capabilities
+        or len(capabilities) != len(set(capabilities))
+        or not all(
+            isinstance(item, str) and item in MODEL_CAPABILITIES
+            for item in capabilities
+        )
+    ):
+        raise ValueError("Model profile capabilities are invalid.")
+
+    try:
+        expected_program = str(uuid.UUID(str(program_id)))
+    except (ValueError, TypeError, AttributeError):
+        raise ValueError("Model profile program scope is invalid.") from None
+
+    if content["program_scope"] != expected_program:
+        raise ValueError("Model profile program scope does not match its configuration.")
+
+    categories = content["data_categories"]
+    if (
+        not isinstance(categories, list)
+        or not categories
+        or len(categories) != len(set(categories))
+        or not all(
+            isinstance(item, str) and item in MODEL_DATA_CATEGORIES
+            for item in categories
+        )
+    ):
+        raise ValueError("Model profile data categories are invalid.")
+
+    limits = {
+        "timeout_seconds": (1, 30),
+        "max_tool_calls": (1, 5),
+        "max_context_items": (1, 100),
+    }
+
+    for field, (minimum, maximum) in limits.items():
+        value = content[field]
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or not minimum <= value <= maximum
+        ):
+            raise ValueError(f"Model profile {field} is outside the allowed limits.")
+
+
 def _content_hash(content):
     encoded = json.dumps(
         content, sort_keys=True, separators=(",", ":"), ensure_ascii=False
@@ -165,6 +261,8 @@ def create_configuration(
         if not isinstance(content, dict):
             raise ValueError("Connector configuration content must be an object.")
         _validate_connector_mappings(content)
+    elif kind == "model":
+        _validate_model_profile(content, program_id)
 
     _validate_credential_binding(credential_binding, institution_id)
 
@@ -198,7 +296,8 @@ def create_configuration(
 
 def update_draft(
     session: Session, *, access, actor_id, configuration_id,
-    expected_revision, content, credential_binding=None
+    expected_revision, content, credential_binding=None,
+    preserve_credential_binding=False,
 ):
     _validate_content(content)
     config = _locked_configuration(session, configuration_id)
@@ -208,8 +307,8 @@ def update_draft(
         if not isinstance(content, dict):
             raise ValueError("Connector configuration content must be an object.")
         _validate_connector_mappings(content)
-
-    _validate_credential_binding(credential_binding, config.institution_id)
+    elif config.kind == "model":
+        _validate_model_profile(content, config.program_id)
 
     if config.current_revision != expected_revision:
         raise ValueError("Configuration revision conflict.")
@@ -225,6 +324,11 @@ def update_draft(
 
     if previous.status == "published":
         raise ValueError("Create a new draft from the published configuration first.")
+
+    if preserve_credential_binding and credential_binding is None:
+        credential_binding = previous.credential_binding
+
+    _validate_credential_binding(credential_binding, config.institution_id)
 
     previous.status = "superseded"
     new_number = expected_revision + 1
@@ -293,7 +397,24 @@ def test_configuration(
 
         content = revision.content
 
-        if config.kind == "policy":
+        if config.kind == "model":
+            _validate_model_profile(content, config.program_id)
+            checks.append("model_profile_schema")
+            checks.append("model_profile_enabled_state")
+            passed = True
+            diagnostics = {
+                "checks": checks,
+                "message": (
+                    "Model profile validation passed; "
+                    "no provider was contacted."
+                ),
+                "adapter": "model",
+                "enabled": content["enabled"],
+                "provider_execution": False,
+                "provider_approval": "not_verified",
+            }
+
+        elif config.kind == "policy":
             validate_support_policy(content)
             checks.append("support_policy_schema")
             passed = True
@@ -383,6 +504,21 @@ def publish_configuration(
         or revision.test_result.get("passed") is not True
     ):
         raise ValueError("The exact current revision must pass testing before publication.")
+
+    if config.kind == "model" and revision.content.get("enabled") is True:
+        approval = _latest_provider_approval(session, config, expected_revision)
+        if (
+            approval is None
+            or approval.action != "approved"
+            or approval.content_hash != revision.content_hash
+            or (
+                approval.expires_at is not None
+                and approval.expires_at <= _now()
+            )
+        ):
+            raise ValueError(
+                "Enabled model publication requires active approval for this exact revision."
+            )
 
     if config.published_revision is not None:
         previous = session.scalar(
@@ -490,11 +626,154 @@ def is_model_configuration_active(
             if row is None:
                 return False
 
-            _, published = row
+            config, published = row
+
+            if (
+                not isinstance(published.content, dict)
+                or published.content.get("enabled") is not True
+            ):
+                return False
+
+            approval = _latest_provider_approval(
+                session, config, revision_number
+            )
+
             return (
-                isinstance(published.content, dict)
-                and published.content.get("enabled") is True
+                approval is not None
+                and approval.action == "approved"
+                and approval.content_hash == published.content_hash
+                and (
+                    approval.expires_at is None
+                    or approval.expires_at > _now()
+                )
             )
     except Exception:
         # A database or validation failure must never authorize model execution.
         return False
+
+
+def _latest_provider_approval(session, config, revision_number):
+    from backend.app.models.provider_approval import ProviderApprovalEvent
+
+    return session.scalar(
+        select(ProviderApprovalEvent)
+        .where(
+            ProviderApprovalEvent.institution_id == config.institution_id,
+            ProviderApprovalEvent.program_id == config.program_id,
+            ProviderApprovalEvent.configuration_id == config.id,
+            ProviderApprovalEvent.configuration_revision == revision_number,
+        )
+        .order_by(
+            ProviderApprovalEvent.decision_at.desc(),
+            ProviderApprovalEvent.id.desc(),
+        )
+        .limit(1)
+    )
+
+
+def approve_model_provider(
+    session, *, access, actor_id, configuration_id, expected_revision,
+    expires_at=None,
+):
+    from backend.app.models.provider_approval import ProviderApprovalEvent
+
+    config = _locked_configuration(session, configuration_id)
+    _check_access(access, config.institution_id, config.program_id)
+
+    if config.kind != "model" or config.current_revision != expected_revision:
+        raise ValueError("Provider approval requires the exact current model revision.")
+
+    revision = session.scalar(
+        select(ConfigurationRevision)
+        .where(
+            ConfigurationRevision.configuration_id == config.id,
+            ConfigurationRevision.revision == expected_revision,
+        )
+        .with_for_update()
+    )
+
+    if (
+        revision is None
+        or revision.status != "tested"
+        or revision.tested_at is None
+        or not revision.test_result
+        or revision.test_result.get("passed") is not True
+    ):
+        raise ValueError("The exact model revision must pass testing before approval.")
+
+    _validate_model_profile(revision.content, config.program_id)
+
+    if revision.content.get("enabled") is not True:
+        raise ValueError("Only an enabled model profile can receive provider approval.")
+
+    actual_hash = _content_hash(revision.content)
+    if revision.content_hash != actual_hash:
+        raise ValueError("Model profile content hash verification failed.")
+
+    if expires_at is not None:
+        if expires_at.tzinfo is None or expires_at <= _now():
+            raise ValueError("Provider approval expiry must be a future timezone-aware time.")
+
+    latest = _latest_provider_approval(session, config, expected_revision)
+    if latest is not None and latest.action == "approved":
+        if latest.expires_at is None or latest.expires_at > _now():
+            raise ValueError("This exact model revision already has active provider approval.")
+
+    event = ProviderApprovalEvent(
+        institution_id=config.institution_id,
+        program_id=config.program_id,
+        configuration_id=config.id,
+        configuration_revision=expected_revision,
+        content_hash=actual_hash,
+        provider=revision.content["provider"],
+        deployment=revision.content["deployment"],
+        action="approved",
+        actor_id=actor_id,
+        correlation_id=uuid.uuid4(),
+        decision_at=_now(),
+        expires_at=expires_at,
+    )
+    session.add(event)
+    session.flush()
+    return event
+
+
+def revoke_model_provider(
+    session, *, access, actor_id, configuration_id, expected_revision, reason
+):
+    from backend.app.models.provider_approval import ProviderApprovalEvent
+
+    config = _locked_configuration(session, configuration_id)
+    _check_access(access, config.institution_id, config.program_id)
+
+    if config.kind != "model":
+        raise ValueError("Provider approval applies only to model configurations.")
+
+    latest = _latest_provider_approval(session, config, expected_revision)
+    if (
+        latest is None
+        or latest.action != "approved"
+        or (latest.expires_at is not None and latest.expires_at <= _now())
+    ):
+        raise ValueError("No active provider approval exists for this revision.")
+
+    if not isinstance(reason, str) or not reason.strip():
+        raise ValueError("A revocation reason is required.")
+
+    event = ProviderApprovalEvent(
+        institution_id=config.institution_id,
+        program_id=config.program_id,
+        configuration_id=config.id,
+        configuration_revision=expected_revision,
+        content_hash=latest.content_hash,
+        provider=latest.provider,
+        deployment=latest.deployment,
+        action="revoked",
+        actor_id=actor_id,
+        reason=reason.strip()[:500],
+        correlation_id=uuid.uuid4(),
+        decision_at=_now(),
+    )
+    session.add(event)
+    session.flush()
+    return event

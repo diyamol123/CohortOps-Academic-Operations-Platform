@@ -1,7 +1,7 @@
 """Integration tests for version-bound configuration lifecycle."""
 
 from uuid import uuid4
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
@@ -11,6 +11,8 @@ from sqlalchemy import delete, select
 
 from backend.app.models.access import AccessGrant, UserIdentity
 from backend.app.models.academic import Institution, Program
+from backend.app.models.provider_approval import ProviderApprovalEvent
+
 from backend.app.models.configuration import (
     Configuration,
     ConfigurationRevision,
@@ -22,7 +24,12 @@ from backend.app.services.policy_service import (
     resolve_published_support_policy,
 )
 
+import backend.app.services.configuration_service as configuration_service
+
 from backend.app.services.configuration_service import (
+    approve_model_provider,
+    revoke_model_provider,
+    is_model_configuration_active,
     create_configuration,
     update_draft,
     test_configuration as run_configuration_test,
@@ -89,38 +96,9 @@ def configuration_context():
         "admin": admin_id,
     }
 
+    # Audit records are append-only. Each test gets unique scope IDs,
+    # so retain its fixture records rather than deleting referenced history.
     yield context
-
-    with factory.begin() as session:
-        session.execute(
-            delete(ConfigurationEvent).where(
-                ConfigurationEvent.institution_id == institution_id
-            )
-        )
-        session.execute(
-            delete(ConfigurationRevision).where(
-                ConfigurationRevision.institution_id == institution_id
-            )
-        )
-        session.execute(
-            delete(Configuration).where(
-                Configuration.institution_id == institution_id
-            )
-        )
-        session.execute(
-            delete(AccessGrant).where(
-                AccessGrant.institution_id == institution_id
-            )
-        )
-        session.execute(
-            delete(UserIdentity).where(UserIdentity.id == admin_id)
-        )
-        session.execute(
-            delete(Program).where(Program.institution_id == institution_id)
-        )
-        session.execute(
-            delete(Institution).where(Institution.id == institution_id)
-        )
 
 
 def _access(session, context):
@@ -655,3 +633,309 @@ def test_policy_resolver_checks_scope_and_content_hash(configuration_context):
                 institution_id=context["institution"],
                 program_id=context["program"],
             )
+
+
+def _disabled_p3_model_profile(program_id):
+    return {
+        "provider": "provider-placeholder",
+        "deployment": "deployment-placeholder",
+        "enabled": False,
+        "allowed_capabilities": [
+            "cohort_investigation",
+            "learner_case_preparation",
+        ],
+        "program_scope": str(program_id),
+        "data_categories": [
+            "cohort_metrics",
+            "cohort_membership",
+            "activity_timeline",
+            "redacted_notes",
+            "case_history",
+            "intervention_outcomes",
+        ],
+        "timeout_seconds": 15,
+        "max_tool_calls": 3,
+        "max_context_items": 50,
+    }
+
+
+def test_disabled_model_profile_can_be_tested_and_published(
+    configuration_context,
+):
+    context = configuration_context
+
+    with context["factory"]() as session:
+        config, revision = create_configuration(
+            session,
+            access=_access(session, context),
+            actor_id=context["admin"],
+            institution_id=context["institution"],
+            program_id=context["program"],
+            kind="model",
+            content=_disabled_p3_model_profile(context["program"]),
+        )
+        session.commit()
+        configuration_id = config.id
+        revision_number = revision.revision
+
+    with context["factory"]() as session:
+        tested = run_configuration_test(
+            session,
+            access=_access(session, context),
+            actor_id=context["admin"],
+            configuration_id=configuration_id,
+            expected_revision=revision_number,
+        )
+        session.commit()
+
+        assert tested.status == "tested"
+        assert tested.test_result["passed"] is True
+        diagnostics = tested.test_result["diagnostics"]
+        assert diagnostics["provider_execution"] is False
+        assert diagnostics["provider_approval"] == "not_verified"
+        assert "model_profile_schema" in diagnostics["checks"]
+
+    with context["factory"]() as session:
+        config, published = publish_configuration(
+            session,
+            access=_access(session, context),
+            actor_id=context["admin"],
+            configuration_id=configuration_id,
+            expected_revision=revision_number,
+        )
+        session.commit()
+
+        assert published.status == "published"
+        assert config.published_revision == revision_number
+        assert published.content["enabled"] is False
+
+
+def test_enabled_model_profile_can_be_created_as_draft(configuration_context):
+    context = configuration_context
+    content = _disabled_p3_model_profile(context["program"])
+    content["enabled"] = True
+
+    with context["factory"]() as session:
+        config, revision = create_configuration(
+            session,
+            access=_access(session, context),
+            actor_id=context["admin"],
+            institution_id=context["institution"],
+            program_id=context["program"],
+            kind="model",
+            content=content,
+        )
+        session.commit()
+        assert revision.status == "draft"
+        assert revision.content["enabled"] is True
+
+
+
+def test_enabled_model_profile_can_be_added_by_draft_update(
+    configuration_context,
+):
+    context = configuration_context
+
+    with context["factory"]() as session:
+        config, revision = create_configuration(
+            session,
+            access=_access(session, context),
+            actor_id=context["admin"],
+            institution_id=context["institution"],
+            program_id=context["program"],
+            kind="model",
+            content=_disabled_p3_model_profile(context["program"]),
+        )
+        session.commit()
+        configuration_id = config.id
+        revision_number = revision.revision
+
+    enabled_content = _disabled_p3_model_profile(context["program"])
+    enabled_content["enabled"] = True
+
+    with context["factory"]() as session:
+        updated_config, updated = update_draft(
+            session,
+            access=_access(session, context),
+            actor_id=context["admin"],
+            configuration_id=configuration_id,
+            expected_revision=revision_number,
+            content=enabled_content,
+        )
+        session.commit()
+        assert updated.content["enabled"] is True
+        assert updated.status == "draft"
+
+
+
+def _create_tested_enabled_model(context):
+    content = _disabled_p3_model_profile(context["program"])
+    content["enabled"] = True
+
+    with context["factory"]() as session:
+        config, revision = create_configuration(
+            session,
+            access=_access(session, context),
+            actor_id=context["admin"],
+            institution_id=context["institution"],
+            program_id=context["program"],
+            kind="model",
+            content=content,
+        )
+        session.commit()
+        config_id = config.id
+        revision_number = revision.revision
+        content_hash = revision.content_hash
+
+    with context["factory"]() as session:
+        run_configuration_test(
+            session,
+            access=_access(session, context),
+            actor_id=context["admin"],
+            configuration_id=config_id,
+            expected_revision=revision_number,
+        )
+        session.commit()
+
+    return config_id, revision_number, content_hash
+
+
+def test_enabled_model_requires_approval_before_publication(configuration_context):
+    context = configuration_context
+    config_id, revision, content_hash = _create_tested_enabled_model(context)
+
+    with context["factory"]() as session:
+        with pytest.raises(ValueError, match="active approval"):
+            publish_configuration(
+                session,
+                access=_access(session, context),
+                actor_id=context["admin"],
+                configuration_id=config_id,
+                expected_revision=revision,
+            )
+        session.rollback()
+
+        event = approve_model_provider(
+            session,
+            access=_access(session, context),
+            actor_id=context["admin"],
+            configuration_id=config_id,
+            expected_revision=revision,
+        )
+        assert event.action == "approved"
+        session.commit()
+
+    with context["factory"]() as session:
+        config, published = publish_configuration(
+            session,
+            access=_access(session, context),
+            actor_id=context["admin"],
+            configuration_id=config_id,
+            expected_revision=revision,
+        )
+        session.commit()
+        assert published.status == "published"
+
+    assert is_model_configuration_active(
+        configuration_id=config_id,
+        revision_number=revision,
+        content_hash=content_hash,
+        institution_id=context["institution"],
+        program_id=context["program"],
+    )
+
+
+def test_provider_revocation_blocks_model_execution(configuration_context):
+    context = configuration_context
+    config_id, revision, content_hash = _create_tested_enabled_model(context)
+
+    with context["factory"]() as session:
+        approve_model_provider(
+            session,
+            access=_access(session, context),
+            actor_id=context["admin"],
+            configuration_id=config_id,
+            expected_revision=revision,
+        )
+        session.commit()
+
+    with context["factory"]() as session:
+        publish_configuration(
+            session,
+            access=_access(session, context),
+            actor_id=context["admin"],
+            configuration_id=config_id,
+            expected_revision=revision,
+        )
+        session.commit()
+
+    assert is_model_configuration_active(
+        configuration_id=config_id,
+        revision_number=revision,
+        content_hash=content_hash,
+        institution_id=context["institution"],
+        program_id=context["program"],
+    )
+
+    with context["factory"]() as session:
+        event = revoke_model_provider(
+            session,
+            access=_access(session, context),
+            actor_id=context["admin"],
+            configuration_id=config_id,
+            expected_revision=revision,
+            reason="Approval withdrawn for testing.",
+        )
+        assert event.action == "revoked"
+        session.commit()
+
+    assert not is_model_configuration_active(
+        configuration_id=config_id,
+        revision_number=revision,
+        content_hash=content_hash,
+        institution_id=context["institution"],
+        program_id=context["program"],
+    )
+
+
+def test_expired_provider_approval_blocks_model_execution(
+    configuration_context, monkeypatch
+):
+    context = configuration_context
+    config_id, revision, content_hash = _create_tested_enabled_model(context)
+    expiry = datetime.now(timezone.utc) + timedelta(minutes=5)
+
+    with context["factory"]() as session:
+        approve_model_provider(
+            session,
+            access=_access(session, context),
+            actor_id=context["admin"],
+            configuration_id=config_id,
+            expected_revision=revision,
+            expires_at=expiry,
+        )
+        session.commit()
+
+    with context["factory"]() as session:
+        publish_configuration(
+            session,
+            access=_access(session, context),
+            actor_id=context["admin"],
+            configuration_id=config_id,
+            expected_revision=revision,
+        )
+        session.commit()
+
+    monkeypatch.setattr(
+        configuration_service,
+        "_now",
+        lambda: expiry + timedelta(minutes=1),
+    )
+
+    assert not is_model_configuration_active(
+        configuration_id=config_id,
+        revision_number=revision,
+        content_hash=content_hash,
+        institution_id=context["institution"],
+        program_id=context["program"],
+    )

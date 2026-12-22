@@ -40,3 +40,90 @@
 .p2-section-heading span{font-size:11px;color:#77839a}
 @media(max-width:850px){.p2-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:560px){.p2-metrics{grid-template-columns:1fr}}
+
+
+/* P3 Admin AI Configuration */
+.p1-json-editor {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 12px;
+  border: 1px solid #dfe4ed;
+  border-radius: 8px;
+  background: #fafbfe;
+  color: #263248;
+  font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+  resize: vertical;
+}
+.p1-form select {
+  min-width: 0;
+  height: 40px;
+  padding: 0 10px;
+  border: 1px solid #dfe4ed;
+  border-radius: 7px;
+  background: white;
+}
+.p1-actions {
+  flex-wrap: wrap;
+}
+.p1-danger {
+  border: 0;
+  border-radius: 7px;
+  padding: 10px 15px;
+  font-size: 12px;
+  font-weight: 750;
+  cursor: pointer;
+  background: #b92b27;
+  color: white;
+}
+.p1-danger:disabled {
+  opacity: .5;
+  cursor: not-allowed;
+}
+.p1-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 12px;
+  font-size: 12px;
+  color: #46536b;
+}
+.p3-grid {
+  display: grid;
+  gap: 14px;
+  margin-top: 14px;
+}
+.p3-card {
+  padding: 16px;
+  border: 1px solid #dfe4ed;
+  border-radius: 10px;
+  background: #fafbfe;
+}
+.p3-card h3, .p3-card h4 {
+  margin: 4px 0 10px;
+}
+.p3-badge {
+  display: inline-block;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: #e9edf5;
+  color: #293653;
+}
+.p3-badge.ok {
+  background: #dff5ea;
+  color: #1c6448;
+}
+.p3-badge.warn {
+  background: #fff3db;
+  color: #825309;
+}
+.p3-list {
+  margin: 8px 0;
+  padding-left: 18px;
+  font-size: 12px;
+}
+.p3-list li {
+  margin-bottom: 5px;
+}

@@ -98,3 +98,21 @@ from backend.app.models.identity_recovery import IdentityRecoveryEvent
 __all__.append("IdentityRecoveryEvent")
 
 from backend.app.models.c02_controls import QuotaPolicyBootstrapEvent
+
+from backend.app.models.agent_run import AgentRun
+__all__.append("AgentRun")
+
+from backend.app.models.case_briefs import CaseBrief
+__all__.append("CaseBrief")
+
+from backend.app.models.p3_trigger_outbox import P3TriggerOutbox
+__all__.append("P3TriggerOutbox")
+
+from backend.app.models.provider_approval import ProviderApprovalEvent
+__all__.append("ProviderApprovalEvent")
+
+from backend.app.models.agent_run_quota import AgentRunQuotaReservation
+__all__.append("AgentRunQuotaReservation")
+
+from backend.app.models.agent_run_results import AgentRunResult
+__all__.append("AgentRunResult")
