@@ -8,7 +8,7 @@
 
 - `P3_CLOSURE_HANDOVER.md` — authoritative P3 formal closure record distinguishing accepted implementation commit `c3bc218bd6dd98f23fdeb9de510f8e0e09577adc` from the subsequent P4-entry test & evidence handover commit (superseding pre-commit `"uncommitted"` working-tree headers in earlier snapshot reports).
 - `P3_SOURCE_COVERAGE_MANIFEST.md` — verified coverage breakdown for `CohortOps-P3-Final-Source-20261222.xml` (`239` packed + `27` excluded = `266` Git-tracked files at `c3bc218`; `0` untracked leaks).
-- `../../gap-analysis/P3_GAP_REGISTER.md` — reconciled P3 gap register (`P3-GAP-001`–`P3-GAP-006`) retaining nonblocking P3 gaps and previously accepted P1/P2 limitations (`P1-GAP-001`–`007`, `AD-01`–`03`, `P2-GAP-001`–`008`).
+- `../../gap-analysis/P3_GAP_REGISTER.md` — reconciled P3 gap register (`P3-GAP-001`–`P3-GAP-007`) retaining nonblocking P3 gaps, dispatcher batch observation, and previously accepted P1/P2 limitations (`P1-GAP-001`–`007`, `AD-01`–`03`, `P2-GAP-001`–`008`).
 
 ## Pre-Closure Snapshot Evidence Preserved From Review
 

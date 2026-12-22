@@ -45,4 +45,4 @@ Per Section 6 (*Baseline Closure Requirements*) of the P3 Phase Completion Revie
 
 ## 3. Accepted Limitations Retained for P4 Entry
 
-All retained P3 limitations (`P3-GAP-001`–`P3-GAP-005`) and carried-forward P1/P2 accepted limitations (`P3-GAP-006`) are maintained with requirement references, verification status, operational impact, priority, owner, and recommended resolution stage in `docs/gap-analysis/P3_GAP_REGISTER.md`.
+All retained P3 limitations (`P3-GAP-001`–`P3-GAP-005`), dispatcher shared-outbox limit observation (`P3-GAP-007`), and carried-forward P1/P2 accepted limitations (`P3-GAP-006`) are maintained with requirement references, verification status, operational impact, priority, owner, and recommended resolution stage in `docs/gap-analysis/P3_GAP_REGISTER.md`.

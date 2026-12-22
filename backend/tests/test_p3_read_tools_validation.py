@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from backend.app.db.session import get_session_factory
 from backend.app.models.academic import Cohort, Institution, Program
@@ -15,6 +15,7 @@ from backend.app.models.c02_controls import WorkloadQuotaPolicy, WorkloadQuotaUs
 from backend.app.models.cases import CaseEvent
 from backend.app.models.findings import Finding, FindingRevision
 from backend.app.models.learners import Enrollment, Learner
+from backend.app.models.p3_trigger_outbox import P3TriggerOutbox
 from backend.app.models.signals import Signal
 from backend.app.services.agent_run_service import enqueue_agent_run
 from backend.app.services.case_service import apply_case_action, create_support_case
@@ -148,28 +149,41 @@ def _seed_scope_and_published_profile(
                 evidence_links=[],
             ))
 
-        case = create_support_case(
-            session,
-            institution_id=institution_id,
-            program_id=program_id,
-            enrollment_id=enrollment_id,
-            concern="Case tool boundary check",
-        )
-        case = apply_case_action(
-            session,
-            case_id=case.id,
-            institution_id=institution_id,
-            program_id=program_id,
-            expected_revision=1,
-            action="assign",
-            assignee_id="counselor-1",
-        )
-        assign_event = session.scalar(
-            select(CaseEvent).where(
-                CaseEvent.case_id == case.id,
-                CaseEvent.event_type == "assign",
+        case_id = None
+        case_revision = None
+        assign_event_id = None
+        if capability == "learner_case_preparation":
+            case = create_support_case(
+                session,
+                institution_id=institution_id,
+                program_id=program_id,
+                enrollment_id=enrollment_id,
+                concern="Case tool boundary check",
             )
-        )
+            case = apply_case_action(
+                session,
+                case_id=case.id,
+                institution_id=institution_id,
+                program_id=program_id,
+                expected_revision=1,
+                action="assign",
+                assignee_id="counselor-1",
+            )
+            assign_event = session.scalar(
+                select(CaseEvent).where(
+                    CaseEvent.case_id == case.id,
+                    CaseEvent.event_type == "assign",
+                )
+            )
+            case_id = case.id
+            case_revision = case.revision
+            assign_event_id = assign_event.id
+            # Remove unused deferred outbox row so shared-DB test suites stay clean.
+            session.execute(
+                delete(P3TriggerOutbox).where(
+                    P3TriggerOutbox.institution_id == institution_id
+                )
+            )
 
         access = resolve_effective_access(
             session, user_id=admin_id, institution_id=institution_id
@@ -196,9 +210,6 @@ def _seed_scope_and_published_profile(
         )
         config_id = config.id
         revision_num = rev.revision
-        case_id = case.id
-        case_revision = case.revision
-        assign_event_id = assign_event.id
 
     with factory.begin() as session:
         access = resolve_effective_access(
