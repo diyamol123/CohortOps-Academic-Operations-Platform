@@ -49,3 +49,8 @@ The P1 baseline commit remains unchanged. The clarification is recorded on
 the active P2 development branch without interrupting the approved P2 sequence.
 
 See `P1_Assessment_Followup.md` for the clarification and acceptance record.
+
+## P2 and P3 closure gap registers
+
+- `P2_GAP_REGISTER.md` tracks P2 assessment findings (`P2-GAP-001`–`P2-GAP-008`) alongside retained P1 findings.
+- `P3_GAP_REGISTER.md` records the formal P3 closure disposition (`P3 — CLOSED: PASS WITH ACCEPTED LIMITATIONS`, implementation commit `c3bc218bd6dd98f23fdeb9de510f8e0e09577adc`, `P4 — APPROVED TO PROCEED`), maintains requirement references, operational impact, priority, ownership, and resolution stages for all open P3 gaps, and preserves previously accepted P1 and P2 limitations without reopening closed scope.
