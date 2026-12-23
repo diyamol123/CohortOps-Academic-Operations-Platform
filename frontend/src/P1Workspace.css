@@ -127,3 +127,19 @@
 .p3-list li {
   margin-bottom: 5px;
 }
+.p1-table-wrap select,
+.p1-table-wrap input[type="text"],
+.p1-table-wrap input[type="number"] {
+  min-width: 110px;
+  height: 34px;
+  padding: 0 8px;
+  border: 1px solid #dfe4ed;
+  border-radius: 6px;
+  background: white;
+  font-size: 12px;
+}
+.p1-heading-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}

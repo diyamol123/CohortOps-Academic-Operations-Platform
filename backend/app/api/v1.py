@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from backend.app.db.session import get_db
 from backend.app.models.cases import CaseEvent, FollowUp, SupportCase
@@ -16,7 +16,12 @@ from backend.app.models.case_briefs import CaseBrief
 from backend.app.models.agent_run import AgentRun
 from backend.app.models.agent_run_results import AgentRunResult
 from backend.app.models.interventions import Intervention, OutcomeObservation
-from backend.app.models.proposals import ProposalApproval, ProposalApprovalTarget
+from backend.app.models.p4_coordination import (
+    ActionCommand,
+    ActionCommandTarget,
+    LearnerConsent,
+)
+from backend.app.models.proposals import Proposal, ProposalApproval, ProposalApprovalTarget
 from backend.app.models.findings import FindingRevision, FindingMembership
 from backend.app.models.access import AccessGrant, UserIdentity
 
@@ -81,6 +86,18 @@ from backend.app.services.agent_run_service import (
     AgentRunSubjectNotFound,
     AgentRunTriggerConflict,
     enqueue_agent_run,
+)
+from backend.app.services.p4_planning_service import (
+    command_summary_json,
+    create_capacity_action_proposal,
+    create_intervention_plan_proposal,
+    get_team_capacity_summary,
+    proposal_json,
+    upsert_learner_consent,
+)
+from backend.app.workers.p4_dispatch_worker import (
+    dispatch_p4_command_targets,
+    reconcile_command_target,
 )
 
 router = APIRouter(prefix="/api/v1", tags=["P1 Case Operations"])
@@ -1448,6 +1465,61 @@ def get_case_detail(
         .order_by(CaseBrief.created_at.desc())
     ).all()
 
+    interventions = session.scalars(
+        select(Intervention)
+        .where(
+            Intervention.institution_id == institution_id,
+            Intervention.program_id == case.program_id,
+            or_(
+                Intervention.case_id == case.id,
+                Intervention.enrollment_id == case.enrollment_id,
+            ),
+        )
+        .order_by(Intervention.created_at.desc(), Intervention.id.desc())
+    ).all()
+
+    consents = session.scalars(
+        select(LearnerConsent)
+        .where(
+            LearnerConsent.institution_id == institution_id,
+            LearnerConsent.program_id == case.program_id,
+            LearnerConsent.enrollment_id == case.enrollment_id,
+        )
+        .order_by(LearnerConsent.channel.asc())
+    ).all()
+
+    case_command_ids = session.scalars(
+        select(ActionCommandTarget.command_id)
+        .where(
+            ActionCommandTarget.institution_id == institution_id,
+            ActionCommandTarget.program_id == case.program_id,
+            or_(
+                ActionCommandTarget.case_id == case.id,
+                ActionCommandTarget.enrollment_id == case.enrollment_id,
+            ),
+        )
+    ).all()
+    case_commands = (
+        session.scalars(
+            select(ActionCommand)
+            .where(
+                ActionCommand.institution_id == institution_id,
+                ActionCommand.id.in_(set(case_command_ids)),
+            )
+            .order_by(ActionCommand.created_at.desc())
+        ).all()
+        if case_command_ids else []
+    )
+    command_summaries = []
+    for cmd in case_commands:
+        summary = command_summary_json(session, cmd)
+        summary["targets"] = [
+            target for target in summary["targets"]
+            if target["case_id"] == str(case.id)
+            or target["enrollment_id"] == str(case.enrollment_id)
+        ]
+        command_summaries.append(summary)
+
     return {
         "case": _case_json(case),
         "events": [
@@ -1458,6 +1530,7 @@ def get_case_detail(
                 "from_status": ev.from_status,
                 "to_status": ev.to_status,
                 "reason": ev.reason,
+                "event_data": ev.event_data,
                 "occurred_at": ev.occurred_at.isoformat(),
             }
             for ev in events
@@ -1472,6 +1545,31 @@ def get_case_detail(
             for item in runs
         ],
         "briefs": [_case_brief_response(brief) for brief in briefs],
+        "consents": [
+            {
+                "id": str(item.id),
+                "channel": item.channel,
+                "consent_status": item.consent_status,
+                "recipient_destination": item.recipient_destination,
+                "revision": item.revision,
+                "evidence": item.evidence,
+                "updated_at": item.updated_at.isoformat(),
+            }
+            for item in consents
+        ],
+        "interventions": [
+            {
+                "id": str(item.id),
+                "intervention_type": item.intervention_type,
+                "consent_status": item.consent_status,
+                "delivery_status": item.delivery_status,
+                "provider_correlation_id": item.provider_correlation_id,
+                "created_at": item.created_at.isoformat(),
+                "updated_at": item.updated_at.isoformat(),
+            }
+            for item in interventions
+        ],
+        "action_commands": command_summaries,
         "scope_rechecked": True,
     }
 
@@ -2926,6 +3024,66 @@ def list_outcomes(
             group["coverage_statuses"].get(observation.coverage_status, 0) + 1
         )
 
+    intervention_stmt = (
+        select(Intervention, Enrollment, SupportCase)
+        .join(
+            Enrollment,
+            and_(
+                Intervention.enrollment_id == Enrollment.id,
+                Intervention.institution_id == Enrollment.institution_id,
+                Intervention.program_id == Enrollment.program_id,
+            ),
+        )
+        .outerjoin(
+            SupportCase,
+            and_(
+                Intervention.case_id == SupportCase.id,
+                Intervention.institution_id == SupportCase.institution_id,
+                Intervention.program_id == SupportCase.program_id,
+            ),
+        )
+        .where(Intervention.institution_id == institution_id)
+    )
+    if program_id:
+        intervention_stmt = intervention_stmt.where(Intervention.program_id == program_id)
+    if cohort_id:
+        intervention_stmt = intervention_stmt.where(Enrollment.cohort_id == cohort_id)
+    if action:
+        intervention_stmt = intervention_stmt.where(Intervention.intervention_type == action)
+
+    unknown_deliveries = []
+    confirmed_outreach_count = 0
+    in_flight_outreach_count = 0
+    failed_outreach_count = 0
+    for intervention, enrollment, case in session.execute(intervention_stmt).all():
+        if not scope_allows(
+            access,
+            institution_id=institution_id,
+            program_id=intervention.program_id,
+            cohort_id=enrollment.cohort_id,
+            team_id=case.team_id if case else None,
+            required_roles=permitted_roles,
+        ):
+            continue
+        if intervention.delivery_status == "unknown":
+            unknown_deliveries.append({
+                "intervention_id": str(intervention.id),
+                "case_id": str(intervention.case_id) if intervention.case_id else None,
+                "enrollment_id": str(intervention.enrollment_id),
+                "program_id": str(intervention.program_id),
+                "cohort_id": str(enrollment.cohort_id),
+                "intervention_type": intervention.intervention_type,
+                "delivery_status": intervention.delivery_status,
+                "provider_correlation_id": intervention.provider_correlation_id,
+                "updated_at": intervention.updated_at.isoformat(),
+            })
+        elif intervention.delivery_status == "delivered":
+            confirmed_outreach_count += 1
+        elif intervention.delivery_status == "in_flight":
+            in_flight_outreach_count += 1
+        elif intervention.delivery_status == "failed":
+            failed_outreach_count += 1
+
     results = list(grouped.values())
     return {
         "filters": {
@@ -2940,6 +3098,11 @@ def list_outcomes(
         "qualifying_count": sum(x["qualifying_count"] for x in results),
         "coverage_gaps": sum(x["coverage_gaps"] for x in results),
         "measured_count": sum(x["observation_count"] for x in results),
+        "unknown_deliveries_count": len(unknown_deliveries),
+        "confirmed_outreach_count": confirmed_outreach_count,
+        "in_flight_outreach_count": in_flight_outreach_count,
+        "failed_outreach_count": failed_outreach_count,
+        "unknown_deliveries": unknown_deliveries,
         "results": results,
         "scope_rechecked": True,
     }
@@ -4120,3 +4283,718 @@ def list_connector_quarantine_api(
         ],
         "count": len(rows),
     }
+
+
+# ---------------------------------------------------------------------------
+# P4 — Coordinated Interventions, Capacity & Escalation, and Controlled Dispatch
+# ---------------------------------------------------------------------------
+
+
+class LearnerConsentUpsert(BaseModel):
+    institution_id: UUID
+    program_id: UUID
+    channel: str = Field(min_length=1, max_length=32)
+    consent_status: str = Field(min_length=1, max_length=32)
+    recipient_destination: str | None = Field(default=None, max_length=255)
+    evidence: dict = Field(default_factory=dict)
+
+
+class InterventionPlanProposalCreate(BaseModel):
+    institution_id: UUID
+    program_id: UUID
+    case_id: UUID
+    playbook_key: str = Field(min_length=1, max_length=100)
+    recipient_destination: str | None = Field(default=None, max_length=255)
+    outreach_config_id: UUID | None = None
+    expires_at: datetime | None = None
+
+
+class CapacityProposalTargetItem(BaseModel):
+    enrollment_id: UUID
+    case_id: UUID | None = None
+    target_team_id: str | None = Field(default=None, max_length=100)
+    target_assignee_id: UUID | None = None
+    follow_up_title: str | None = Field(default=None, max_length=200)
+    follow_up_days: int | None = Field(default=None, ge=1, le=90)
+    include_outreach: bool = False
+    recipient_destination: str | None = Field(default=None, max_length=255)
+
+
+class CapacityActionProposalCreate(BaseModel):
+    institution_id: UUID
+    program_id: UUID
+    kind: str = Field(min_length=1, max_length=60)
+    finding_id: UUID | None = None
+    finding_revision: int | None = Field(default=None, ge=1)
+    targets: list[CapacityProposalTargetItem] = Field(min_length=1, max_length=500)
+    playbook_key: str | None = Field(default=None, max_length=100)
+    outreach_config_id: UUID | None = None
+    expires_at: datetime | None = None
+
+
+class CommandDispatchRequest(BaseModel):
+    institution_id: UUID
+    limit: int = Field(default=50, ge=1, le=200)
+
+
+class CommandTargetReconcileRequest(BaseModel):
+    institution_id: UUID
+    mode: str = Field(min_length=1, max_length=40)
+    resolution: str | None = Field(default=None, max_length=40)
+    note: str = Field(min_length=1, max_length=1000)
+
+
+def _p4_error(session: Session, error: Exception):
+    session.rollback()
+    if isinstance(error, PermissionError):
+        raise HTTPException(403, str(error))
+    if isinstance(error, LookupError):
+        raise HTTPException(404, str(error))
+    if isinstance(error, ValueError):
+        raise HTTPException(422, str(error))
+    raise HTTPException(500, "P4 operation failed.")
+
+
+def _filter_visible_command_summary(
+    session: Session,
+    *,
+    access,
+    command: ActionCommand,
+    permitted_roles: set[str],
+) -> dict | None:
+    summary = command_summary_json(session, command)
+    enrollment_ids = [UUID(t["enrollment_id"]) for t in summary["targets"]]
+    case_ids = [UUID(t["case_id"]) for t in summary["targets"] if t["case_id"]]
+    enrollments = {
+        enr.id: enr
+        for enr in session.scalars(
+            select(Enrollment).where(
+                Enrollment.institution_id == command.institution_id,
+                Enrollment.program_id == command.program_id,
+                Enrollment.id.in_(enrollment_ids),
+            )
+        ).all()
+    } if enrollment_ids else {}
+    cases = {
+        case.id: case
+        for case in session.scalars(
+            select(SupportCase).where(
+                SupportCase.institution_id == command.institution_id,
+                SupportCase.program_id == command.program_id,
+                SupportCase.id.in_(case_ids),
+            )
+        ).all()
+    } if case_ids else {}
+
+    visible_targets = []
+    for target in summary["targets"]:
+        enr = enrollments.get(UUID(target["enrollment_id"]))
+        case = cases.get(UUID(target["case_id"])) if target["case_id"] else None
+        team_id = case.team_id if case else target["target_team_id"]
+        if scope_allows(
+            access,
+            institution_id=command.institution_id,
+            program_id=command.program_id,
+            cohort_id=enr.cohort_id if enr else None,
+            team_id=team_id,
+            required_roles=permitted_roles,
+        ):
+            visible_targets.append(target)
+
+    if not visible_targets:
+        return None
+
+    filtered = dict(summary)
+    filtered["targets"] = visible_targets
+    filtered["status_counts"] = {}
+    for target in visible_targets:
+        st = target["execution_status"]
+        filtered["status_counts"][st] = filtered["status_counts"].get(st, 0) + 1
+    filtered["visibility_reduced"] = len(visible_targets) < len(summary["targets"])
+    return filtered
+
+
+def _consent_scope_allowed(
+    session: Session,
+    *,
+    access,
+    user_id: UUID,
+    institution_id: UUID,
+    program_id: UUID,
+    enrollment: Enrollment,
+    required_roles: set[str],
+) -> bool:
+    if scope_allows(
+        access,
+        institution_id=institution_id,
+        program_id=program_id,
+        cohort_id=enrollment.cohort_id,
+        required_roles=required_roles,
+    ):
+        return True
+
+    active_cases = session.scalars(
+        select(SupportCase).where(
+            SupportCase.institution_id == institution_id,
+            SupportCase.program_id == program_id,
+            SupportCase.enrollment_id == enrollment.id,
+            SupportCase.status != "resolved",
+        )
+    ).all()
+    for active_case in active_cases:
+        if scope_allows(
+            access,
+            institution_id=institution_id,
+            program_id=program_id,
+            cohort_id=enrollment.cohort_id,
+            team_id=active_case.team_id,
+            required_roles=required_roles,
+        ):
+            return True
+        if active_case.assignee_id == str(user_id) and any(
+            grant.role in required_roles
+            and grant.program_id in (None, program_id)
+            and grant.cohort_id in (None, enrollment.cohort_id)
+            for grant in access.grants
+        ):
+            return True
+    return False
+
+
+@router.get("/learners/{enrollment_id}/consent")
+def get_learner_consent_api(
+    enrollment_id: UUID,
+    institution_id: UUID,
+    program_id: UUID,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    """Return scoped outreach consent records for an enrollment."""
+    access = _access(session, principal, institution_id)
+    enrollment = session.scalar(
+        select(Enrollment).where(
+            Enrollment.id == enrollment_id,
+            Enrollment.institution_id == institution_id,
+            Enrollment.program_id == program_id,
+        )
+    )
+    if enrollment is None:
+        raise HTTPException(404, "Resource not found.")
+    if not _consent_scope_allowed(
+        session,
+        access=access,
+        user_id=principal.user_id,
+        institution_id=institution_id,
+        program_id=program_id,
+        enrollment=enrollment,
+        required_roles={"counselor", "academic_operations_manager", "program_owner"},
+    ):
+        raise HTTPException(403, "Consent access permission is not available.")
+
+    consents = session.scalars(
+        select(LearnerConsent).where(
+            LearnerConsent.institution_id == institution_id,
+            LearnerConsent.program_id == program_id,
+            LearnerConsent.enrollment_id == enrollment_id,
+        ).order_by(LearnerConsent.channel.asc())
+    ).all()
+    return {
+        "enrollment_id": str(enrollment_id),
+        "items": [
+            {
+                "id": str(item.id),
+                "channel": item.channel,
+                "consent_status": item.consent_status,
+                "recipient_destination": item.recipient_destination,
+                "revision": item.revision,
+                "evidence": item.evidence,
+                "updated_at": item.updated_at.isoformat(),
+            }
+            for item in consents
+        ],
+    }
+
+
+@router.put("/learners/{enrollment_id}/consent")
+def upsert_learner_consent_api(
+    enrollment_id: UUID,
+    payload: LearnerConsentUpsert,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    """Create or update learner outreach consent on a synthetic channel destination."""
+    access = _access(session, principal, payload.institution_id)
+    enrollment = session.scalar(
+        select(Enrollment).where(
+            Enrollment.id == enrollment_id,
+            Enrollment.institution_id == payload.institution_id,
+            Enrollment.program_id == payload.program_id,
+        )
+    )
+    if enrollment is None:
+        raise HTTPException(404, "Resource not found.")
+    if not _consent_scope_allowed(
+        session,
+        access=access,
+        user_id=principal.user_id,
+        institution_id=payload.institution_id,
+        program_id=payload.program_id,
+        enrollment=enrollment,
+        required_roles={"counselor", "academic_operations_manager"},
+    ):
+        raise HTTPException(403, "Consent update permission is not available.")
+
+    try:
+        consent = upsert_learner_consent(
+            session,
+            institution_id=payload.institution_id,
+            program_id=payload.program_id,
+            enrollment_id=enrollment_id,
+            channel=payload.channel.strip(),
+            consent_status=payload.consent_status.strip(),
+            recipient_destination=payload.recipient_destination,
+            evidence=payload.evidence,
+            actor_id=principal.user_id,
+        )
+        session.commit()
+        return {
+            "id": str(consent.id),
+            "enrollment_id": str(consent.enrollment_id),
+            "channel": consent.channel,
+            "consent_status": consent.consent_status,
+            "recipient_destination": consent.recipient_destination,
+            "revision": consent.revision,
+            "evidence": consent.evidence,
+            "updated_at": consent.updated_at.isoformat(),
+        }
+    except (PermissionError, LookupError, ValueError) as exc:
+        _p4_error(session, exc)
+
+
+@router.get("/team-capacity")
+def get_team_capacity_api(
+    institution_id: UUID,
+    program_id: UUID,
+    cohort_id: UUID | None = None,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    """Return scoped team capacity, overdue follow-ups, eligible owners, and reassignment candidates."""
+    access = _access(session, principal, institution_id)
+    program = session.scalar(
+        select(Program.id).where(
+            Program.id == program_id,
+            Program.institution_id == institution_id,
+        )
+    )
+    if program is None:
+        raise HTTPException(404, "Resource not found.")
+    if cohort_id is not None:
+        cohort = session.scalar(
+            select(Cohort.id).where(
+                Cohort.id == cohort_id,
+                Cohort.institution_id == institution_id,
+                Cohort.program_id == program_id,
+            )
+        )
+        if cohort is None:
+            raise HTTPException(404, "Resource not found.")
+
+    try:
+        return get_team_capacity_summary(
+            session,
+            access=access,
+            institution_id=institution_id,
+            program_id=program_id,
+            cohort_id=cohort_id,
+        )
+    except (PermissionError, LookupError, ValueError) as exc:
+        _p4_error(session, exc)
+
+
+@router.get("/proposals")
+def list_proposals_api(
+    institution_id: UUID,
+    program_id: UUID,
+    kind: str | None = None,
+    status: str | None = None,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    """List scoped intervention and capacity proposals for review."""
+    access = _access(session, principal, institution_id)
+    if not scope_allows(
+        access,
+        institution_id=institution_id,
+        program_id=program_id,
+        required_roles={
+            "academic_operations_manager",
+            "program_owner",
+            "counselor",
+            "technical_operator",
+            "auditor",
+        },
+    ):
+        raise HTTPException(403, "Proposal access permission is not available.")
+
+    stmt = (
+        select(Proposal)
+        .where(
+            Proposal.institution_id == institution_id,
+            Proposal.program_id == program_id,
+        )
+        .order_by(Proposal.created_at.desc(), Proposal.id.desc())
+        .limit(100)
+    )
+    if kind:
+        stmt = stmt.where(Proposal.kind == kind)
+    if status:
+        stmt = stmt.where(Proposal.status == status)
+
+    rows = session.scalars(stmt).all()
+    items = []
+    for row in rows:
+        if row.case_id is not None:
+            case = session.scalar(
+                apply_case_visibility_filter(
+                    select(SupportCase).where(
+                        SupportCase.id == row.case_id,
+                        SupportCase.institution_id == institution_id,
+                    ),
+                    access,
+                )
+            )
+            if case is None:
+                continue
+        elif row.finding_id is not None:
+            finding_rev = session.scalar(
+                select(FindingRevision).where(
+                    FindingRevision.institution_id == institution_id,
+                    FindingRevision.program_id == program_id,
+                    FindingRevision.finding_id == row.finding_id,
+                    FindingRevision.revision == row.finding_revision,
+                )
+            )
+            if finding_rev is None or not scope_allows(
+                access,
+                institution_id=institution_id,
+                program_id=program_id,
+                cohort_id=finding_rev.cohort_id if finding_rev.scope_type == "cohort" else None,
+                required_roles={
+                    "academic_operations_manager",
+                    "program_owner",
+                    "auditor",
+                },
+            ):
+                continue
+        items.append(proposal_json(session, row))
+    return {"items": items, "count": len(items)}
+
+
+@router.get("/proposals/{proposal_id}")
+def get_proposal_api(
+    proposal_id: UUID,
+    institution_id: UUID,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    """Return one scoped proposal and its bound action commands."""
+    access = _access(session, principal, institution_id)
+    proposal = session.scalar(
+        select(Proposal).where(
+            Proposal.id == proposal_id,
+            Proposal.institution_id == institution_id,
+        )
+    )
+    if proposal is None:
+        raise HTTPException(404, "Resource not found.")
+    if proposal.case_id is not None:
+        case = session.scalar(
+            apply_case_visibility_filter(
+                select(SupportCase).where(
+                    SupportCase.id == proposal.case_id,
+                    SupportCase.institution_id == institution_id,
+                ),
+                access,
+            )
+        )
+        if case is None:
+            raise HTTPException(404, "Resource not found.")
+    elif proposal.finding_id is not None:
+        finding_rev = session.scalar(
+            select(FindingRevision).where(
+                FindingRevision.institution_id == institution_id,
+                FindingRevision.program_id == proposal.program_id,
+                FindingRevision.finding_id == proposal.finding_id,
+                FindingRevision.revision == proposal.finding_revision,
+            )
+        )
+        if finding_rev is None or not scope_allows(
+            access,
+            institution_id=institution_id,
+            program_id=proposal.program_id,
+            cohort_id=finding_rev.cohort_id if finding_rev.scope_type == "cohort" else None,
+            required_roles={"academic_operations_manager", "program_owner", "auditor"},
+        ):
+            raise HTTPException(404, "Resource not found.")
+    elif not scope_allows(
+        access,
+        institution_id=institution_id,
+        program_id=proposal.program_id,
+        required_roles={"academic_operations_manager", "program_owner"},
+    ):
+        raise HTTPException(404, "Resource not found.")
+    return proposal_json(session, proposal)
+
+
+@router.post("/proposals/intervention-plans", status_code=201)
+def create_intervention_plan_proposal_api(
+    payload: InterventionPlanProposalCreate,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    """Create a draft intervention plan proposal bound to case revision, playbook, and consent."""
+    access = _access(session, principal, payload.institution_id)
+    try:
+        result = create_intervention_plan_proposal(
+            session,
+            access=access,
+            actor_id=principal.user_id,
+            institution_id=payload.institution_id,
+            program_id=payload.program_id,
+            case_id=payload.case_id,
+            playbook_key=payload.playbook_key.strip(),
+            recipient_destination=payload.recipient_destination,
+            outreach_config_id=payload.outreach_config_id,
+            expires_at=payload.expires_at,
+        )
+        session.commit()
+        return result
+    except (PermissionError, LookupError, ValueError) as exc:
+        _p4_error(session, exc)
+
+
+@router.post("/proposals/capacity-actions", status_code=201)
+def create_capacity_action_proposal_api(
+    payload: CapacityActionProposalCreate,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    """Create a reviewable bulk assignment or escalation proposal without mutating cases."""
+    access = _access(session, principal, payload.institution_id)
+    try:
+        result = create_capacity_action_proposal(
+            session,
+            access=access,
+            actor_id=principal.user_id,
+            institution_id=payload.institution_id,
+            program_id=payload.program_id,
+            kind=payload.kind.strip(),
+            finding_id=payload.finding_id,
+            finding_revision=payload.finding_revision,
+            targets=[item.model_dump() for item in payload.targets],
+            playbook_key=payload.playbook_key.strip() if payload.playbook_key else None,
+            outreach_config_id=payload.outreach_config_id,
+            expires_at=payload.expires_at,
+        )
+        session.commit()
+        return result
+    except (PermissionError, LookupError, ValueError) as exc:
+        _p4_error(session, exc)
+
+
+@router.get("/commands")
+def list_commands_api(
+    institution_id: UUID,
+    program_id: UUID,
+    status: str | None = None,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    """List scoped action commands with per-target statuses and immutable delivery attempts."""
+    access = _access(session, principal, institution_id)
+    permitted_roles = {
+        "academic_operations_manager",
+        "counselor",
+        "program_owner",
+        "technical_operator",
+        "auditor",
+    }
+    if not scope_allows(
+        access,
+        institution_id=institution_id,
+        program_id=program_id,
+        required_roles=permitted_roles,
+    ):
+        raise HTTPException(403, "Command visibility permission is not available.")
+
+    stmt = (
+        select(ActionCommand)
+        .where(
+            ActionCommand.institution_id == institution_id,
+            ActionCommand.program_id == program_id,
+        )
+        .order_by(ActionCommand.created_at.desc(), ActionCommand.id.desc())
+        .limit(100)
+    )
+    if status:
+        stmt = stmt.where(ActionCommand.status == status)
+
+    commands = session.scalars(stmt).all()
+    items = []
+    for cmd in commands:
+        filtered = _filter_visible_command_summary(
+            session,
+            access=access,
+            command=cmd,
+            permitted_roles=permitted_roles,
+        )
+        if filtered is not None:
+            items.append(filtered)
+    return {"items": items, "count": len(items)}
+
+
+@router.get("/commands/{command_id}")
+def get_command_api(
+    command_id: UUID,
+    institution_id: UUID,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    """Return one scoped action command and its per-target execution trace."""
+    access = _access(session, principal, institution_id)
+    command = session.scalar(
+        select(ActionCommand).where(
+            ActionCommand.id == command_id,
+            ActionCommand.institution_id == institution_id,
+        )
+    )
+    if command is None:
+        raise HTTPException(404, "Resource not found.")
+    filtered = _filter_visible_command_summary(
+        session,
+        access=access,
+        command=command,
+        permitted_roles={
+            "academic_operations_manager",
+            "counselor",
+            "program_owner",
+            "technical_operator",
+            "auditor",
+        },
+    )
+    if filtered is None:
+        raise HTTPException(404, "Resource not found.")
+    return filtered
+
+
+@router.post("/commands/{command_id}/dispatch")
+def dispatch_command_api(
+    command_id: UUID,
+    payload: CommandDispatchRequest,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    """Run leased, idempotent dispatch for pending targets of one approved ActionCommand."""
+    access = _access(session, principal, payload.institution_id)
+    command = session.scalar(
+        select(ActionCommand).where(
+            ActionCommand.id == command_id,
+            ActionCommand.institution_id == payload.institution_id,
+        )
+    )
+    if command is None:
+        raise HTTPException(404, "Resource not found.")
+
+    visible = _filter_visible_command_summary(
+        session,
+        access=access,
+        command=command,
+        permitted_roles={"academic_operations_manager", "counselor", "technical_operator"},
+    )
+    if visible is None or visible.get("visibility_reduced"):
+        raise HTTPException(403, "Command dispatch requires authority over all targets.")
+
+    bind = session.get_bind()
+    session.commit()
+    session_factory = sessionmaker(
+        bind=bind,
+        class_=Session,
+        autoflush=False,
+        expire_on_commit=False,
+    )
+    dispatch_results = dispatch_p4_command_targets(
+        session_factory=session_factory,
+        command_id=command_id,
+        limit=payload.limit,
+        worker_id=f"api:{principal.user_id}",
+    )
+    session.expire_all()
+    refreshed = session.scalar(
+        select(ActionCommand).where(ActionCommand.id == command_id)
+    )
+    return {
+        "results": dispatch_results,
+        "command": command_summary_json(session, refreshed),
+    }
+
+
+@router.post("/commands/{command_id}/targets/{target_id}/reconcile")
+def reconcile_command_target_api(
+    command_id: UUID,
+    target_id: UUID,
+    payload: CommandTargetReconcileRequest,
+    request: Request,
+    response: Response,
+    idempotency_key: str = Header(..., alias="Idempotency-Key"),
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    """Reconcile an unknown_delivery target cleanly without unsafe automatic retry."""
+
+    def precondition():
+        _access(session, principal, payload.institution_id)
+
+    def perform():
+        fresh_access = _access(session, principal, payload.institution_id)
+        result = reconcile_command_target(
+            session,
+            access=fresh_access,
+            actor_id=principal.user_id,
+            institution_id=payload.institution_id,
+            command_id=command_id,
+            target_id=target_id,
+            mode=payload.mode.strip(),
+            resolution=payload.resolution.strip() if payload.resolution else None,
+            note=payload.note.strip(),
+            correlation_id=getattr(request.state, "request_id", uuid4()),
+        )
+        return 200, result
+
+    session.rollback()
+    try:
+        status_code, body, replayed = execute_idempotent(
+            session,
+            institution_id=payload.institution_id,
+            actor_id=str(principal.user_id),
+            operation=f"command:{command_id}:target:{target_id}:reconcile",
+            key=idempotency_key,
+            request_payload={
+                "command_id": str(command_id),
+                "target_id": str(target_id),
+                **payload.model_dump(mode="json"),
+            },
+            callback=perform,
+            precondition=precondition,
+        )
+    except HTTPException:
+        raise
+    except (PermissionError, LookupError, ValueError, IdempotencyConflict) as exc:
+        session.rollback()
+        if isinstance(exc, IdempotencyConflict):
+            raise HTTPException(409, str(exc))
+        _p4_error(session, exc)
+
+    response.status_code = status_code
+    response.headers["Idempotency-Replayed"] = str(replayed).lower()
+    return body

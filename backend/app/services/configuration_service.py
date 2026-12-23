@@ -19,6 +19,10 @@ from backend.app.models.configuration import (
 from backend.app.services.scope_service import scope_allows
 from backend.app.services.policy_service import validate_support_policy
 from backend.app.services.connector_adapter_service import ConnectorAdapterError, execute_registered_adapter
+from backend.app.services.p4_outreach_adapter import (
+    test_outreach_configuration,
+    validate_outreach_configuration,
+)
 
 
 FORBIDDEN_KEYS = {
@@ -263,6 +267,8 @@ def create_configuration(
         _validate_connector_mappings(content)
     elif kind == "model":
         _validate_model_profile(content, program_id)
+    elif kind == "outreach":
+        validate_outreach_configuration(content, program_id)
 
     _validate_credential_binding(credential_binding, institution_id)
 
@@ -309,6 +315,8 @@ def update_draft(
         _validate_connector_mappings(content)
     elif config.kind == "model":
         _validate_model_profile(content, config.program_id)
+    elif config.kind == "outreach":
+        validate_outreach_configuration(content, config.program_id)
 
     if config.current_revision != expected_revision:
         raise ValueError("Configuration revision conflict.")
@@ -449,6 +457,21 @@ def test_configuration(
                 "adapter": content.get("adapter"),
                 "records_available": len(records),
                 "watermark_available": watermark is not None,
+            }
+
+        elif config.kind == "outreach":
+            outreach_result = test_outreach_configuration(
+                institution_id=config.institution_id,
+                program_id=config.program_id,
+                content=content,
+                credential_binding=revision.credential_binding,
+            )
+            checks.extend(["outreach_schema", "credential_binding", "synthetic_test_destination"])
+            passed = True
+            diagnostics = {
+                "checks": checks,
+                "message": "Outreach channel binding and synthetic test destination verified.",
+                **outreach_result,
             }
 
         else:
@@ -777,3 +800,70 @@ def revoke_model_provider(
     session.add(event)
     session.flush()
     return event
+
+
+def resolve_active_outreach_configuration(
+    session: Session,
+    *,
+    institution_id,
+    program_id,
+    configuration_id=None,
+    require_exact_revision: int | None = None,
+    require_exact_hash: str | None = None,
+):
+    """Resolve active published outreach channel, playbooks, and escalation config."""
+    from backend.app.services.connector_adapter_service import resolve_secret_reference
+
+    institution = uuid.UUID(str(institution_id))
+    program = uuid.UUID(str(program_id))
+    query = (
+        select(Configuration, ConfigurationRevision)
+        .join(
+            ConfigurationRevision,
+            (ConfigurationRevision.configuration_id == Configuration.id)
+            & (ConfigurationRevision.institution_id == Configuration.institution_id)
+            & (ConfigurationRevision.program_id == Configuration.program_id)
+            & (ConfigurationRevision.revision == Configuration.published_revision),
+        )
+        .join(
+            Program,
+            (Program.id == Configuration.program_id)
+            & (Program.institution_id == Configuration.institution_id),
+        )
+        .where(
+            Configuration.institution_id == institution,
+            Configuration.program_id == program,
+            Configuration.kind == "outreach",
+            Configuration.published_revision.is_not(None),
+            ConfigurationRevision.status == "published",
+            Program.status == "active",
+        )
+    )
+    if configuration_id is not None:
+        query = query.where(Configuration.id == uuid.UUID(str(configuration_id)))
+    else:
+        query = query.order_by(Configuration.updated_at.desc())
+
+    row = session.execute(query.limit(1)).first()
+    if row is None:
+        return None
+
+    config, revision = row
+    if require_exact_revision is not None and revision.revision != require_exact_revision:
+        return None
+    if require_exact_hash is not None and revision.content_hash != require_exact_hash:
+        return None
+    if not isinstance(revision.content, dict) or revision.content.get("enabled") is not True:
+        return None
+    if _content_hash(revision.content) != revision.content_hash:
+        return None
+
+    validate_outreach_configuration(revision.content, program)
+    credential = resolve_secret_reference(revision.credential_binding, institution)
+    return {
+        "configuration_id": config.id,
+        "revision": revision.revision,
+        "content_hash": revision.content_hash,
+        "content": revision.content,
+        "credential": credential,
+    }

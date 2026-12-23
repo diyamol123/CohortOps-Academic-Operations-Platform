@@ -121,12 +121,12 @@ class Intervention(Base):
             name="uq_intervention_scope_id",
         ),
         CheckConstraint(
-            "consent_status IN ('granted', 'not_required', 'denied', 'pending')",
+            "consent_status IN ('granted', 'not_required', 'denied', 'pending', 'revoked')",
             name="ck_intervention_consent_status",
         ),
         CheckConstraint(
-            "delivery_status IN ('pending', 'queued', 'sent', "
-            "'delivered', 'failed', 'cancelled')",
+            "delivery_status IN ('pending', 'queued', 'in_flight', 'sent', "
+            "'delivered', 'unknown', 'failed', 'cancelled')",
             name="ck_intervention_delivery_status",
         ),
         CheckConstraint(

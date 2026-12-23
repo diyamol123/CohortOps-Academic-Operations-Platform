@@ -3,12 +3,14 @@ import { getFreshAccessToken, initializeKeycloak, keycloak, logoutKeycloak } fro
 import './P1Workspace.css'
 import P2Monitoring from './P2Monitoring'
 import P3AdminConfiguration from './P3AdminConfiguration'
+import P4TeamCapacity from './P4TeamCapacity'
 
 type Tab =
   | 'operations'
   | 'learners'
   | 'findings'
   | 'cases'
+  | 'capacity'
   | 'outcomes'
   | 'agent_runs'
   | 'monitoring'
@@ -23,10 +25,11 @@ const tabs: { id: Tab; label: string }[] = [
   { id: 'learners', label: 'Learners' },
   { id: 'findings', label: 'Findings' },
   { id: 'cases', label: 'Cases' },
+  { id: 'capacity', label: 'Team Capacity' },
   { id: 'outcomes', label: 'Outcomes' },
   { id: 'agent_runs', label: 'Agent Runs & Traces' },
   { id: 'monitoring', label: 'P2 Monitoring' },
-  { id: 'admin', label: 'Admin · AI Configuration' },
+  { id: 'admin', label: 'Admin · AI & Integrations' },
 ]
 
 function show(value: unknown): string {
@@ -164,6 +167,13 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
   const [briefRunId, setBriefRunId] = useState('')
   const [briefId, setBriefId] = useState('')
   const [caseBrief, setCaseBrief] = useState<Data | null>(null)
+  const [consentChannel, setConsentChannel] = useState('synthetic_outreach')
+  const [consentStatusInput, setConsentStatusInput] = useState('granted')
+  const [consentDestination, setConsentDestination] = useState('')
+  const [playbookKeyInput, setPlaybookKeyInput] = useState('missed_milestone_check_in')
+  const [casePlanDraft, setCasePlanDraft] = useState<Data | null>(null)
+  const [capacityFindingId, setCapacityFindingId] = useState('')
+  const [capacityFindingRev, setCapacityFindingRev] = useState('1')
 
   const request = useCallback(async (path: string, options: RequestInit = {}) => {
     const headers = new Headers(options.headers)
@@ -249,7 +259,7 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
     setNotice('')
     setSelectedRunDetail(null)
     try {
-      if (selectedTab === 'monitoring' || selectedTab === 'admin') {
+      if (selectedTab === 'monitoring' || selectedTab === 'admin' || selectedTab === 'capacity') {
         setData(null)
         return
       }
@@ -267,6 +277,7 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
         learners: `/learners${filters()}`,
         findings: `/findings${filters()}`,
         cases: `/cases${filters()}`,
+        capacity: '',
         outcomes: `/outcomes${filters()}`,
         agent_runs: `/agent-runs${filters()}`,
         monitoring: '',
@@ -413,6 +424,112 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
       setNotice('Case detail and briefs loaded.')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to load case details.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function saveCaseConsent(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    const caseRec = (selectedCaseDetail?.case ?? {}) as Data
+    const enrId = typeof caseRec.enrollment_id === 'string' ? caseRec.enrollment_id : ''
+    const progId = typeof caseRec.program_id === 'string' ? caseRec.program_id : program.trim()
+    if (!enrId) return
+    setLoading(true)
+    setError('')
+    setNotice('')
+    try {
+      await request(`/learners/${encodeURIComponent(enrId)}/consent`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          institution_id: institution.trim(),
+          program_id: progId,
+          channel: consentChannel,
+          consent_status: consentStatusInput,
+          ...(consentDestination.trim() ? { recipient_destination: consentDestination.trim() } : {}),
+          evidence: { source: 'case_detail_ui' },
+        }),
+      })
+      await inspectCase(String(caseRec.id))
+      setNotice('Learner synthetic outreach consent updated.')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update consent.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function draftCaseInterventionPlan(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    const caseRec = (selectedCaseDetail?.case ?? {}) as Data
+    const targetCaseId = typeof caseRec.id === 'string' ? caseRec.id : ''
+    const progId = typeof caseRec.program_id === 'string' ? caseRec.program_id : program.trim()
+    if (!targetCaseId || !playbookKeyInput.trim()) return
+    setLoading(true)
+    setError('')
+    setNotice('')
+    try {
+      const created = await request('/proposals/intervention-plans', {
+        method: 'POST',
+        body: JSON.stringify({
+          institution_id: institution.trim(),
+          program_id: progId,
+          case_id: targetCaseId,
+          playbook_key: playbookKeyInput.trim(),
+          ...(consentDestination.trim() ? { recipient_destination: consentDestination.trim() } : {}),
+        }),
+      })
+      setCasePlanDraft(created)
+      setNotice('Intervention plan draft created. Review checks below and approve to bind command.')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to draft intervention plan.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function approveCasePlanDraft() {
+    if (!casePlanDraft) return
+    const content = (casePlanDraft.content ?? {}) as Data
+    const enrId = typeof content.enrollment_id === 'string' ? content.enrollment_id : ''
+    const progId = typeof casePlanDraft.program_id === 'string' ? casePlanDraft.program_id : program.trim()
+    setLoading(true)
+    setError('')
+    setNotice('')
+    try {
+      const approved = await request(`/proposals/${encodeURIComponent(String(casePlanDraft.id))}/approve`, {
+        method: 'POST',
+        headers: { 'Idempotency-Key': crypto.randomUUID() },
+        body: JSON.stringify({
+          institution_id: institution.trim(),
+          program_id: progId,
+          expected_revision: Number(casePlanDraft.revision ?? 1),
+          selected_target_ids: [enrId],
+        }),
+      })
+      setCasePlanDraft(null)
+      await inspectCase(String(content.case_id ?? caseId))
+      setNotice(`Intervention approved and bound cleanly (command ${show(approved?.command_id)}). Dispatch below.`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Intervention plan approval failed.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function dispatchCaseCommand(cmdId: string) {
+    setLoading(true)
+    setError('')
+    setNotice('')
+    try {
+      await request(`/commands/${encodeURIComponent(cmdId)}/dispatch`, {
+        method: 'POST',
+        body: JSON.stringify({ institution_id: institution.trim(), limit: 10 }),
+      })
+      if (caseId) await inspectCase(caseId)
+      setNotice(`Command ${cmdId} dispatched. Case timeline and delivery status updated.`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Command dispatch failed.')
     } finally {
       setLoading(false)
     }
@@ -611,6 +728,19 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
       <main>
         {tab === 'monitoring' ? (
           <P2Monitoring institution={institution} program={program} cohort={cohort} />
+        ) : tab === 'capacity' ? (
+          <P4TeamCapacity
+            institution={institution}
+            program={program}
+            cohort={cohort}
+            request={request}
+            initialFindingId={capacityFindingId}
+            initialFindingRevision={capacityFindingRev}
+            onInspectCase={(targetId) => {
+              setTab('cases')
+              void inspectCase(targetId)
+            }}
+          />
         ) : tab === 'admin' ? (
           <P3AdminConfiguration
             institution={institution}
@@ -644,6 +774,49 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
                   <strong>{show(record[key])}</strong>
                 </div>
               ))}
+            </div>
+          )}
+
+          {record && tab === 'outcomes' && (
+            <div className="p3-grid">
+              <div className="p1-metrics">
+                {['eligible_denominator', 'qualifying_count', 'measured_count', 'confirmed_outreach_count', 'unknown_deliveries_count'].map(key => (
+                  <div className="p1-metric" key={key}>
+                    <span>{key.replaceAll('_', ' ')}</span>
+                    <strong>{show(record[key])}</strong>
+                  </div>
+                ))}
+              </div>
+              {asArray(record.unknown_deliveries).length > 0 && (
+                <article className="p3-card">
+                  <span className="p3-badge warn">Unknown delivery hold · displayed separately from confirmed outreach</span>
+                  <h4>Pending Reconciliation ({show(record.unknown_deliveries_count)})</h4>
+                  <div className="p1-table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Intervention</th>
+                          <th>Case</th>
+                          <th>Type</th>
+                          <th>Provider correlation</th>
+                          <th>Updated</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {asArray(record.unknown_deliveries).map((u, idx) => (
+                          <tr key={idx}>
+                            <td>{show(u.intervention_id)}</td>
+                            <td>{show(u.case_id)}</td>
+                            <td>{show(u.intervention_type)}</td>
+                            <td>{show(u.provider_correlation_id)}</td>
+                            <td>{show(u.updated_at)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </article>
+              )}
             </div>
           )}
 
@@ -739,19 +912,33 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
                         ))}
                         {tab === 'findings' && (
                           <td>
-                            <button
-                              className="p1-secondary"
-                              type="button"
-                              disabled={!rowFindingId || loading}
-                              onClick={() => {
-                                setFindingId(rowFindingId)
-                                setFindingRevision(rowRevision)
-                                setNotice('Finding selected. You can now load its visible members.')
-                                setError('')
-                              }}
-                            >
-                              Select
-                            </button>
+                            <div className="p1-actions">
+                              <button
+                                className="p1-secondary"
+                                type="button"
+                                disabled={!rowFindingId || loading}
+                                onClick={() => {
+                                  setFindingId(rowFindingId)
+                                  setFindingRevision(rowRevision)
+                                  setNotice('Finding selected. You can now load its visible members.')
+                                  setError('')
+                                }}
+                              >
+                                Select
+                              </button>
+                              <button
+                                className="p1-primary"
+                                type="button"
+                                disabled={!rowFindingId || loading}
+                                onClick={() => {
+                                  setCapacityFindingId(rowFindingId)
+                                  setCapacityFindingRev(rowRevision)
+                                  setTab('capacity')
+                                }}
+                              >
+                                Plan capacity
+                              </button>
+                            </div>
                           </td>
                         )}
                         {tab === 'cases' && (
@@ -871,6 +1058,154 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
               ) : (
                 <p className="p1-muted">No CaseBrief has been prepared for this case yet.</p>
               )}
+            </div>
+
+            <h3>Outreach Consent &amp; Intervention Planning (P4)</h3>
+            <div className="p1-two">
+              <article className="p3-card">
+                <h4>Learner Synthetic Consent</h4>
+                <div className="p1-table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Channel</th>
+                        <th>Status</th>
+                        <th>Destination</th>
+                        <th>Rev</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {asArray(selectedCaseDetail.consents).length ? asArray(selectedCaseDetail.consents).map((c, idx) => (
+                        <tr key={idx}>
+                          <td>{show(c.channel)}</td>
+                          <td><span className={`p3-badge ${c.consent_status === 'granted' ? 'ok' : 'warn'}`}>{show(c.consent_status)}</span></td>
+                          <td>{show(c.recipient_destination)}</td>
+                          <td>{show(c.revision)}</td>
+                        </tr>
+                      )) : <tr><td colSpan={4}>No consent recorded yet (pending).</td></tr>}
+                    </tbody>
+                  </table>
+                </div>
+                <form className="p1-form" onSubmit={e => void saveCaseConsent(e)}>
+                  <label>
+                    Channel
+                    <select value={consentChannel} onChange={e => setConsentChannel(e.target.value)}>
+                      <option value="synthetic_outreach">synthetic_outreach</option>
+                      <option value="email">email</option>
+                      <option value="sms">sms</option>
+                    </select>
+                  </label>
+                  <label>
+                    Consent status
+                    <select value={consentStatusInput} onChange={e => setConsentStatusInput(e.target.value)}>
+                      <option value="granted">granted</option>
+                      <option value="revoked">revoked</option>
+                      <option value="denied">denied</option>
+                      <option value="pending">pending</option>
+                    </select>
+                  </label>
+                  <label>
+                    Synthetic test destination (.example / synthetic:)
+                    <input value={consentDestination} onChange={e => setConsentDestination(e.target.value)} placeholder="learner@cohortops.example" />
+                  </label>
+                  <button className="p1-secondary" disabled={loading}>Save consent</button>
+                </form>
+              </article>
+
+              <article className="p3-card">
+                <h4>Plan Controlled Outreach</h4>
+                <form className="p1-form" onSubmit={e => void draftCaseInterventionPlan(e)}>
+                  <label>
+                    Outreach playbook key
+                    <input value={playbookKeyInput} onChange={e => setPlaybookKeyInput(e.target.value)} placeholder="missed_milestone_check_in" />
+                  </label>
+                  <button className="p1-primary" disabled={loading}>Draft intervention plan</button>
+                </form>
+                {casePlanDraft && (
+                  <div className="p3-card" style={{ marginTop: 12 }}>
+                    <span className={`p3-badge ${(casePlanDraft.content as Data | undefined)?.eligible_for_outreach ? 'ok' : 'warn'}`}>
+                      eligible_for_outreach={show((casePlanDraft.content as Data | undefined)?.eligible_for_outreach)}
+                    </span>
+                    <p className="p1-muted">
+                      Warnings: {show((casePlanDraft.content as Data | undefined)?.consent_warnings)} · Outreach config rev: {show(casePlanDraft.configuration_revision)}
+                    </p>
+                    <button className="p1-primary" type="button" disabled={loading} onClick={() => void approveCasePlanDraft()}>
+                      Approve &amp; Bind Command
+                    </button>
+                  </div>
+                )}
+              </article>
+            </div>
+
+            <h3>Interventions, Delivery Status &amp; Timeline</h3>
+            <div className="p3-grid">
+              <div className="p1-table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Intervention</th>
+                      <th>Consent</th>
+                      <th>Delivery status</th>
+                      <th>Provider corr ID</th>
+                      <th>Updated</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {asArray(selectedCaseDetail.interventions).length ? asArray(selectedCaseDetail.interventions).map((intv, idx) => (
+                      <tr key={idx}>
+                        <td>{show(intv.intervention_type)}</td>
+                        <td>{show(intv.consent_status)}</td>
+                        <td><span className={`p3-badge ${intv.delivery_status === 'delivered' ? 'ok' : 'warn'}`}>{show(intv.delivery_status)}</span></td>
+                        <td>{show(intv.provider_correlation_id)}</td>
+                        <td>{show(intv.updated_at)}</td>
+                      </tr>
+                    )) : <tr><td colSpan={5}>No interventions recorded yet.</td></tr>}
+                  </tbody>
+                </table>
+              </div>
+
+              {asArray(selectedCaseDetail.action_commands).map((cmd, idx) => (
+                <article className="p3-card" key={idx}>
+                  <div className="p1-heading">
+                    <div>
+                      <span className="p1-kicker">{show(cmd.command_type)}</span>
+                      <h4>Command {show(cmd.id)}</h4>
+                    </div>
+                    <span className={`p3-badge ${cmd.status === 'completed' ? 'ok' : 'warn'}`}>{show(cmd.status)}</span>
+                  </div>
+                  <p className="p1-muted">Counts: {show(cmd.status_counts)}</p>
+                  {asArray(cmd.targets).some(t => t.execution_status === 'pending') && (
+                    <button className="p1-primary" type="button" disabled={loading} onClick={() => void dispatchCaseCommand(String(cmd.id))}>
+                      Dispatch pending outreach
+                    </button>
+                  )}
+                </article>
+              ))}
+
+              <div className="p1-table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Rev</th>
+                      <th>Event</th>
+                      <th>From → To</th>
+                      <th>Reason / Detail</th>
+                      <th>Occurred</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {asArray(selectedCaseDetail.events).map((ev, idx) => (
+                      <tr key={idx}>
+                        <td>{show(ev.revision)}</td>
+                        <td>{show(ev.event_type)}</td>
+                        <td>{show(ev.from_status)} → {show(ev.to_status)}</td>
+                        <td>{show(ev.reason)} {ev.event_data ? `· ${show(ev.event_data)}` : ''}</td>
+                        <td>{show(ev.occurred_at)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </section>
         )}

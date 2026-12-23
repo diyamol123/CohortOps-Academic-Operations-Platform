@@ -55,6 +55,39 @@ const defaultProfile = (programId: string): Data => ({
   max_context_items: 25,
 })
 
+const defaultOutreachProfile = (programId: string): Data => ({
+  channel: 'synthetic_outreach',
+  adapter: 'synthetic_controlled',
+  approved_sender: 'advising-ops@cohortops.example',
+  program_scope: programId,
+  consent_policy: 'required',
+  template_version: 'p4-v1',
+  allowed_test_destinations: ['*@cohortops.example', 'synthetic:*'],
+  playbooks: {
+    missed_milestone_check_in: {
+      title: 'Missed Milestone Check-In',
+      intervention_type: 'academic_follow_up',
+      requires_consent: true,
+      follow_up_days: 3,
+      message_template: 'Check in on upcoming milestone support options.',
+    },
+    counselor_follow_up: {
+      title: 'Counselor Assignment Check-In',
+      intervention_type: 'counselor_review',
+      requires_consent: false,
+      follow_up_days: 2,
+      message_template: 'Assigned counselor will review open milestones.',
+    },
+  },
+  escalation_policy: {
+    overdue_threshold_hours: 24,
+    max_active_cases_per_counselor: 10,
+    eligible_teams: ['ops-alpha', 'ops-beta'],
+    auto_escalation_enabled: false,
+  },
+  enabled: false,
+})
+
 export default function P3AdminConfiguration({
   institution,
   program,
@@ -114,7 +147,9 @@ export default function P3AdminConfiguration({
       `/configurations?institution_id=${encodeURIComponent(institution)}&program_id=${encodeURIComponent(program)}`,
     )
     const next = Array.isArray(result?.items)
-      ? (result.items as Configuration[]).filter(item => item.kind === 'model')
+      ? (result.items as Configuration[]).filter(
+          item => item.kind === 'model' || item.kind === 'outreach',
+        )
       : []
 
     setItems(next)
@@ -171,21 +206,24 @@ export default function P3AdminConfiguration({
     }
   }
 
-  async function createProfile() {
+  async function createProfile(kind: 'model' | 'outreach' = 'model') {
     await perform(async () => {
       const result = await request('/configurations', {
         method: 'POST',
         body: JSON.stringify({
           institution_id: institution,
           program_id: program,
-          kind: 'model',
-          content: defaultProfile(program),
+          kind,
+          content:
+            kind === 'outreach'
+              ? defaultOutreachProfile(program)
+              : defaultProfile(program),
         }),
       })
 
       const id = typeof result?.id === 'string' ? result.id : ''
       await loadConfigurations(id)
-    }, 'Disabled model profile created.')
+    }, `Disabled ${kind} profile created.`)
   }
 
   async function saveDraft() {
@@ -299,22 +337,33 @@ export default function P3AdminConfiguration({
       <div className="p1-heading">
         <div>
           <span className="p1-kicker">RESTRICTED ADMINISTRATION</span>
-          <h2>AI Model Configuration</h2>
+          <h2>AI &amp; Outreach Integrations Configuration</h2>
         </div>
-        <button
-          className="p1-primary"
-          type="button"
-          disabled={loading || !institution || !program}
-          onClick={() => void createProfile()}
-        >
-          Create model profile
-        </button>
+        <div className="p1-actions">
+          <button
+            className="p1-primary"
+            type="button"
+            disabled={loading || !institution || !program}
+            onClick={() => void createProfile('model')}
+          >
+            Create model profile
+          </button>
+          <button
+            className="p1-secondary"
+            type="button"
+            disabled={loading || !institution || !program}
+            onClick={() => void createProfile('outreach')}
+          >
+            Create outreach channel
+          </button>
+        </div>
       </div>
 
       <p className="p1-muted">
-        Profiles remain disabled by default. Configuration testing validates the
-        profile without contacting an AI provider. Backend authorization and
-        program scope are checked on every request.
+        Profiles remain disabled by default. AI model tests validate without
+        contacting an AI provider; outreach tests verify playbooks, escalation
+        rules, credential reference format, and synthetic destinations without
+        executing live external sends.
       </p>
 
       {error && <div className="p1-error" role="alert">{error}</div>}
@@ -412,35 +461,41 @@ export default function P3AdminConfiguration({
               disabled={loading} onClick={() => void testProfile()}>
               Test profile
             </button>
-            <button className="p1-secondary" type="button"
-              disabled={loading} onClick={() => void approveProfile()}>
-              Approve provider
-            </button>
+            {selected.kind === 'model' && (
+              <button className="p1-secondary" type="button"
+                disabled={loading} onClick={() => void approveProfile()}>
+                Approve provider
+              </button>
+            )}
             <button className="p1-primary" type="button"
               disabled={loading} onClick={() => void publishProfile()}>
               Publish tested revision
             </button>
           </div>
 
-          <h3>Disable / revoke active provider</h3>
-          <form className="p1-inline" onSubmit={event => {
-            event.preventDefault()
-            void revokeProvider()
-          }}>
-            <label>
-              Revocation reason
-              <input
-                type="text"
-                value={revocationReason}
-                placeholder="Incident or policy rollback disablement"
-                onChange={event => setRevocationReason(event.target.value)}
-                disabled={loading}
-              />
-            </label>
-            <button className="p1-danger" disabled={loading}>
-              Revoke provider
-            </button>
-          </form>
+          {selected.kind === 'model' && (
+            <>
+              <h3>Disable / revoke active provider</h3>
+              <form className="p1-inline" onSubmit={event => {
+                event.preventDefault()
+                void revokeProvider()
+              }}>
+                <label>
+                  Revocation reason
+                  <input
+                    type="text"
+                    value={revocationReason}
+                    placeholder="Incident or policy rollback disablement"
+                    onChange={event => setRevocationReason(event.target.value)}
+                    disabled={loading}
+                  />
+                </label>
+                <button className="p1-danger" disabled={loading}>
+                  Revoke provider
+                </button>
+              </form>
+            </>
+          )}
 
           <h3>Revision history</h3>
           <div className="p1-table-wrap">

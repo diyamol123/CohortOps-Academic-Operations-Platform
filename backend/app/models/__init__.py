@@ -116,3 +116,16 @@ __all__.append("AgentRunQuotaReservation")
 
 from backend.app.models.agent_run_results import AgentRunResult
 __all__.append("AgentRunResult")
+
+from backend.app.models.p4_coordination import (
+    ActionCommand,
+    ActionCommandTarget,
+    InterventionDeliveryAttempt,
+    LearnerConsent,
+)
+__all__.extend([
+    "LearnerConsent",
+    "ActionCommand",
+    "ActionCommandTarget",
+    "InterventionDeliveryAttempt",
+])
