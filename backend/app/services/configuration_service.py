@@ -125,6 +125,7 @@ def _validate_connector_mappings(content):
 MODEL_CAPABILITIES = {
     "cohort_investigation",
     "learner_case_preparation",
+    "outcome_review",
 }
 
 MODEL_DATA_CATEGORIES = {

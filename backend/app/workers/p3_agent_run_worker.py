@@ -16,7 +16,9 @@ from backend.app.models.cases import CaseEvent, FollowUp, SupportCase
 from backend.app.models.configuration import Configuration, ConfigurationRevision
 from backend.app.models.findings import FindingRevision
 from backend.app.models.interventions import Intervention, OutcomeObservation
+from backend.app.models.learners import Enrollment
 from backend.app.models.learning_events import LearningEvent, LearningEventRevision
+from backend.app.models.p5_outcomes import OutcomeWindow
 from backend.app.models.signals import Signal
 from backend.app.services.c02_control_service import (
     consume_agent_run_quota,
@@ -45,6 +47,24 @@ from backend.app.workers.p3_read_tools import (
 UUID_PATTERN = re.compile(
     r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
 )
+
+CAUSAL_DISCLAIMER_PATTERN = re.compile(
+    r"\b(?:no|not|never|without|does\s+not|do\s+not)\s+"
+    r"(?:(?:prove|claim|establish|imply|assert|indicate)\s+)*"
+    r"(?:a\s+|any\s+)?causal(?:\s+impact|\s+link|\s+effect|\s+claim)?\b",
+    re.IGNORECASE,
+)
+
+CAUSAL_CLAIM_PATTERN = re.compile(
+    r"\b(caused\s+by|directly\s+caused|proves?\s+(?:that|causal)|causal\s+impact|"
+    r"guarantees?\s+improved?|directly\s+responsible\s+for)\b",
+    re.IGNORECASE,
+)
+
+
+def _has_unsupported_causal_claim(text: str) -> bool:
+    sanitized = CAUSAL_DISCLAIMER_PATTERN.sub(" ", text)
+    return bool(CAUSAL_CLAIM_PATTERN.search(sanitized))
 
 
 def _now():
@@ -282,7 +302,35 @@ def _verify_db_citation(session, run, source_type: str, source_id: UUID, revisio
                 LearningEventRevision.revision == revision,
             )
         ) is not None
+    if source_type == "outcome_window":
+        q = select(OutcomeWindow.id).where(
+            OutcomeWindow.id == source_id,
+            OutcomeWindow.institution_id == run.institution_id,
+            OutcomeWindow.program_id == run.program_id,
+            OutcomeWindow.id == UUID(run.trigger_reference),
+        )
+        if revision is not None:
+            q = q.where(OutcomeWindow.revision == revision)
+        return session.scalar(q) is not None
     if source_type == "intervention":
+        if run.capability == "outcome_review":
+            q = (
+                select(Intervention.id)
+                .join(
+                    Enrollment,
+                    (Enrollment.id == Intervention.enrollment_id)
+                    & (Enrollment.institution_id == Intervention.institution_id)
+                    & (Enrollment.program_id == Intervention.program_id),
+                )
+                .where(
+                    Intervention.id == source_id,
+                    Intervention.institution_id == run.institution_id,
+                    Intervention.program_id == run.program_id,
+                )
+            )
+            if run.cohort_id is not None:
+                q = q.where(Enrollment.cohort_id == run.cohort_id)
+            return session.scalar(q) is not None
         return session.scalar(
             select(Intervention.id).where(
                 Intervention.id == source_id,
@@ -292,6 +340,30 @@ def _verify_db_citation(session, run, source_type: str, source_id: UUID, revisio
             )
         ) is not None
     if source_type == "outcome_observation":
+        if run.capability == "outcome_review":
+            q = (
+                select(OutcomeObservation.id)
+                .join(
+                    Intervention,
+                    (Intervention.id == OutcomeObservation.intervention_id)
+                    & (Intervention.institution_id == OutcomeObservation.institution_id)
+                    & (Intervention.program_id == OutcomeObservation.program_id),
+                )
+                .join(
+                    Enrollment,
+                    (Enrollment.id == Intervention.enrollment_id)
+                    & (Enrollment.institution_id == Intervention.institution_id)
+                    & (Enrollment.program_id == Intervention.program_id),
+                )
+                .where(
+                    OutcomeObservation.id == source_id,
+                    OutcomeObservation.institution_id == run.institution_id,
+                    OutcomeObservation.program_id == run.program_id,
+                )
+            )
+            if run.cohort_id is not None:
+                q = q.where(Enrollment.cohort_id == run.cohort_id)
+            return session.scalar(q) is not None
         return session.scalar(
             select(OutcomeObservation.id)
             .join(
@@ -356,12 +428,15 @@ def _validate_provider_output(session, run, allowed_refs: dict[str, set[tuple[st
         if not _verify_db_citation(session, run, source_type, source_id, revision):
             raise ValueError("unsupported_or_out_of_scope_citation")
 
-    # Reject any fabricated or cross-scope UUID mentioned in generated prose.
+    # Reject any fabricated or cross-scope UUID mentioned in generated prose,
+    # and enforce non-causal observational framing for outcome_review.
     prose_segments = [summary, confidence_note, *(str(r) for r in reasons)]
     for text in prose_segments:
         for match in UUID_PATTERN.findall(text):
             if match.lower() not in allowed_refs:
                 raise ValueError("unsupported_or_out_of_scope_citation")
+        if run.capability == "outcome_review" and _has_unsupported_causal_claim(text):
+            raise ValueError("causal_claim_not_allowed")
 
 
 class WorkerState(TypedDict):
@@ -390,11 +465,11 @@ def build_p3_agent_run_graph(session_factory):
                         return {"halted": True, "result_status": "not_running"}
 
                     context = _load_authorized_context(session, run)
-                    workload_key = (
-                        "p3_cohort_investigation"
-                        if run.capability == "cohort_investigation"
-                        else "p3_learner_case_preparation"
-                    )
+                    workload_key = {
+                        "cohort_investigation": "p3_cohort_investigation",
+                        "learner_case_preparation": "p3_learner_case_preparation",
+                        "outcome_review": "p5_outcome_review",
+                    }.get(run.capability, "p5_outcome_review")
                     reserve_agent_run_quota(
                         session,
                         institution_id=run.institution_id,
@@ -493,6 +568,19 @@ def build_p3_agent_run_graph(session_factory):
                             institution_id=run.institution_id,
                             program_id=run.program_id,
                         )
+                    elif run.capability == "outcome_review":
+                        win = session.scalar(
+                            select(OutcomeWindow)
+                            .where(
+                                OutcomeWindow.id == UUID(run.trigger_reference),
+                                OutcomeWindow.institution_id == run.institution_id,
+                                OutcomeWindow.program_id == run.program_id,
+                            )
+                            .with_for_update()
+                        )
+                        if win is not None and win.status == "closed":
+                            win.status = "reviewed"
+                            win.updated_at = _now()
 
             return {"halted": False, "result_status": "validated"}
 

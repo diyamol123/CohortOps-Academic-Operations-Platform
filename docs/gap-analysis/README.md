@@ -55,3 +55,4 @@ See `P1_Assessment_Followup.md` for the clarification and acceptance record.
 - `P2_GAP_REGISTER.md` tracks P2 assessment findings (`P2-GAP-001`–`P2-GAP-008`) alongside retained P1 findings.
 - `P3_GAP_REGISTER.md` records the formal P3 closure disposition (`P3 — CLOSED: PASS WITH ACCEPTED LIMITATIONS`, implementation commit `c3bc218bd6dd98f23fdeb9de510f8e0e09577adc`, `P4 — APPROVED TO PROCEED`), maintains requirement references, operational impact, priority, ownership, and resolution stages for all open P3 gaps, and preserves previously accepted P1 and P2 limitations without reopening closed scope.
 - `P4_GAP_REGISTER.md` records P4 acceptance limitations (`P4-GAP-001`–`P4-GAP-005`) while retaining prior P1–P3 accepted limitations unchanged.
+- `P5_GAP_REGISTER.md` records P5 outcome-intelligence and operational-readiness limitations (`P5-GAP-001`–`P5-GAP-004`) while retaining prior P1–P4 accepted limitations unchanged.

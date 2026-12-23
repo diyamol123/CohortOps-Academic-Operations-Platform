@@ -31,6 +31,7 @@ from backend.app.models.p2_monitoring import (
     ConnectorQuarantineRecord,
     SupportPolicyRun,
 )
+from backend.app.models.p5_outcomes import IdpGroupMapping
 from backend.app.models.academic import Institution, Program, Cohort
 from backend.app.services.idempotency_service import (
     IdempotencyConflict,
@@ -44,7 +45,11 @@ from backend.app.services.csv_import_service import (
     preview_learner_csv,
     import_learner_rows,
 )
-from backend.app.security.oidc import AuthenticatedPrincipal, get_current_user
+from backend.app.security.oidc import (
+    AuthenticatedPrincipal,
+    get_current_user,
+    get_verified_idp_groups,
+)
 from backend.app.services.scope_service import resolve_effective_access
 from backend.app.services.case_authorization_service import (
     apply_case_visibility_filter,
@@ -64,9 +69,44 @@ from backend.app.services.case_service import (
 
 from backend.app.services.access_service import (
     AccessDenied,
+    AccessGrantNotFound,
+    AccessRevisionConflict,
     AccessValidationError,
     preview_access_grant,
     create_access_grant,
+)
+from backend.app.services.p5_idp_mapping_service import (
+    IdpMappingNotFound,
+    IdpMappingRevisionConflict,
+    create_idp_group_mapping_draft,
+    list_idp_group_mappings,
+    preview_idp_group_mapping,
+    publish_idp_group_mapping,
+    revoke_idp_group_mapping,
+)
+from backend.app.services.p5_outcome_service import (
+    OUTCOME_PERMITTED_ROLES,
+    OutcomeConflict,
+    OutcomeNotFound,
+    OutcomeValidationError,
+    close_outcome_window,
+    compute_outcome_intelligence,
+    create_outcome_window,
+    export_scoped_outcomes_csv,
+    get_outcome_drilldown,
+    get_outcome_lifecycle_trail,
+    list_outcome_windows,
+    trigger_outcome_review,
+)
+from backend.app.services.p5_readiness_service import (
+    ReadinessPolicyBlock,
+    ReadinessValidationError,
+    get_readiness_overview,
+    record_readiness_measurement,
+    require_readiness_access,
+    run_retention_evaluation,
+    set_rollout_disposition,
+    upsert_retention_policy,
 )
 
 from backend.app.services.proposal_approval_service import (
@@ -146,9 +186,17 @@ class AgentRunCreate(BaseModel):
     configuration_id: UUID | None = None
 
 
-def _access(session, principal, institution_id):
+def _access(
+    session,
+    principal,
+    institution_id,
+    idp_groups: tuple[str, ...] | None = None,
+):
     access = resolve_effective_access(
-        session, user_id=principal.user_id, institution_id=institution_id
+        session,
+        user_id=principal.user_id,
+        institution_id=institution_id,
+        idp_groups=idp_groups,
     )
     if not access.grants:
         raise HTTPException(404, "Resource not found.")
@@ -160,8 +208,9 @@ def _access(session, principal, institution_id):
 def get_workspace_context(
     session: Session = Depends(get_db),
     principal: AuthenticatedPrincipal = Depends(get_current_user),
+    idp_groups: tuple[str, ...] = Depends(get_verified_idp_groups),
 ):
-    """Return academic choices permitted by the user's active access grants."""
+    """Return academic choices permitted by the user's active access grants or IdP groups."""
 
     grants = session.execute(
         select(AccessGrant).where(
@@ -171,6 +220,16 @@ def get_workspace_context(
     ).scalars().all()
 
     institution_ids = {grant.institution_id for grant in grants}
+    if idp_groups:
+        mapped_institutions = session.execute(
+            select(IdpGroupMapping.institution_id).where(
+                IdpGroupMapping.issuer == principal.issuer,
+                IdpGroupMapping.group_name.in_(idp_groups),
+                IdpGroupMapping.status == "published",
+            )
+        ).scalars().all()
+        institution_ids.update(mapped_institutions)
+
     institutions = session.execute(
         select(Institution).where(
             Institution.id.in_(institution_ids),
@@ -185,6 +244,7 @@ def get_workspace_context(
             session,
             user_id=principal.user_id,
             institution_id=institution.id,
+            idp_groups=idp_groups,
         )
         if not access.grants:
             continue
@@ -1290,6 +1350,16 @@ def _agent_run_visible(session, access, run) -> tuple[bool, bool]:
         ).scalar_one_or_none()
         return visible_case is not None, False
 
+    if run.capability == "outcome_review":
+        allowed = scope_allows(
+            access,
+            institution_id=run.institution_id,
+            program_id=run.program_id,
+            cohort_id=run.cohort_id,
+            required_roles=OUTCOME_PERMITTED_ROLES,
+        )
+        return allowed, False
+
     return False, False
 
 
@@ -1302,10 +1372,11 @@ def list_agent_runs(
     case_id: UUID | None = None,
     limit: int = Query(50, ge=1, le=200),
     principal: AuthenticatedPrincipal = Depends(get_current_user),
+    idp_groups: tuple[str, ...] = Depends(get_verified_idp_groups),
     session: Session = Depends(get_db),
 ):
     """List P3 agent runs visible under current authorization; redact traces unless operator."""
-    access = _access(session, principal, institution_id)
+    access = _access(session, principal, institution_id, idp_groups=idp_groups)
     stmt = select(AgentRun).where(AgentRun.institution_id == institution_id)
     if program_id is not None:
         stmt = stmt.where(AgentRun.program_id == program_id)
@@ -2921,6 +2992,7 @@ def create_outcome_observation(
     return body
 
 
+
 @router.get("/outcomes")
 def list_outcomes(
     institution_id: UUID,
@@ -2930,182 +3002,33 @@ def list_outcomes(
     window_start: datetime | None = None,
     window_end: datetime | None = None,
     principal: AuthenticatedPrincipal = Depends(get_current_user),
+    idp_groups: tuple[str, ...] = Depends(get_verified_idp_groups),
     session: Session = Depends(get_db),
 ):
-    """Return scoped outcome denominators, coverage gaps and measurements."""
-    if window_start and window_end and window_start > window_end:
-        raise HTTPException(422, "Invalid observation window.")
-
-    access = _access(session, principal, institution_id)
-    permitted_roles = {
-        "program_owner", "academic_operations_manager", "counselor"
-    }
-
-    statement = (
-        select(OutcomeObservation, Intervention, Enrollment, SupportCase)
-        .join(
-            Intervention,
-            and_(
-                OutcomeObservation.intervention_id == Intervention.id,
-                OutcomeObservation.institution_id == Intervention.institution_id,
-                OutcomeObservation.program_id == Intervention.program_id,
-            ),
-        )
-        .join(
-            Enrollment,
-            and_(
-                Intervention.enrollment_id == Enrollment.id,
-                Intervention.institution_id == Enrollment.institution_id,
-                Intervention.program_id == Enrollment.program_id,
-            ),
-        )
-        .outerjoin(
-            SupportCase,
-            and_(
-                Intervention.case_id == SupportCase.id,
-                Intervention.institution_id == SupportCase.institution_id,
-                Intervention.program_id == SupportCase.program_id,
-            ),
-        )
-        .where(OutcomeObservation.institution_id == institution_id)
+    """Return scoped outcome denominators, coverage gaps, funnel separation and cross-program summary."""
+    access = _access(session, principal, institution_id, idp_groups=idp_groups)
+    has_scope_role = any(
+        g.role in OUTCOME_PERMITTED_ROLES
+        and (program_id is None or g.program_id is None or g.program_id == program_id)
+        and (cohort_id is None or g.cohort_id is None or g.cohort_id == cohort_id)
+        for g in access.grants
     )
+    if not has_scope_role:
+        raise HTTPException(403, "Outcome reporting access is not available.")
 
-    if program_id:
-        statement = statement.where(OutcomeObservation.program_id == program_id)
-    if action:
-        statement = statement.where(Intervention.intervention_type == action)
-    if window_start:
-        statement = statement.where(OutcomeObservation.window_end >= window_start)
-    if window_end:
-        statement = statement.where(OutcomeObservation.window_start <= window_end)
-
-    rows = session.execute(statement).all()
-    grouped = {}
-
-    for observation, intervention, enrollment, case in rows:
-        if cohort_id and enrollment.cohort_id != cohort_id:
-            continue
-        if not scope_allows(
-            access,
+    try:
+        return compute_outcome_intelligence(
+            session,
+            access=access,
             institution_id=institution_id,
-            program_id=observation.program_id,
-            cohort_id=enrollment.cohort_id,
-            team_id=case.team_id if case else None,
-            required_roles=permitted_roles,
-        ):
-            continue
-
-        key = (
-            str(observation.program_id),
-            str(enrollment.cohort_id),
-            intervention.intervention_type,
+            program_id=program_id,
+            cohort_id=cohort_id,
+            action=action,
+            window_start=window_start,
+            window_end=window_end,
         )
-        group = grouped.setdefault(key, {
-            "program_id": key[0],
-            "cohort_id": key[1],
-            "action": key[2],
-            "eligible_denominator": 0,
-            "qualifying_count": 0,
-            "observation_count": 0,
-            "coverage_gaps": 0,
-            "coverage_statuses": {},
-            "drill_down_key": {
-                "program_id": key[0],
-                "cohort_id": key[1],
-                "action": key[2],
-            },
-        })
-        group["eligible_denominator"] += observation.eligible_event_count
-        group["qualifying_count"] += observation.qualifying_event_count
-        group["observation_count"] += 1
-        if observation.coverage_status != "complete":
-            group["coverage_gaps"] += 1
-        group["coverage_statuses"][observation.coverage_status] = (
-            group["coverage_statuses"].get(observation.coverage_status, 0) + 1
-        )
-
-    intervention_stmt = (
-        select(Intervention, Enrollment, SupportCase)
-        .join(
-            Enrollment,
-            and_(
-                Intervention.enrollment_id == Enrollment.id,
-                Intervention.institution_id == Enrollment.institution_id,
-                Intervention.program_id == Enrollment.program_id,
-            ),
-        )
-        .outerjoin(
-            SupportCase,
-            and_(
-                Intervention.case_id == SupportCase.id,
-                Intervention.institution_id == SupportCase.institution_id,
-                Intervention.program_id == SupportCase.program_id,
-            ),
-        )
-        .where(Intervention.institution_id == institution_id)
-    )
-    if program_id:
-        intervention_stmt = intervention_stmt.where(Intervention.program_id == program_id)
-    if cohort_id:
-        intervention_stmt = intervention_stmt.where(Enrollment.cohort_id == cohort_id)
-    if action:
-        intervention_stmt = intervention_stmt.where(Intervention.intervention_type == action)
-
-    unknown_deliveries = []
-    confirmed_outreach_count = 0
-    in_flight_outreach_count = 0
-    failed_outreach_count = 0
-    for intervention, enrollment, case in session.execute(intervention_stmt).all():
-        if not scope_allows(
-            access,
-            institution_id=institution_id,
-            program_id=intervention.program_id,
-            cohort_id=enrollment.cohort_id,
-            team_id=case.team_id if case else None,
-            required_roles=permitted_roles,
-        ):
-            continue
-        if intervention.delivery_status == "unknown":
-            unknown_deliveries.append({
-                "intervention_id": str(intervention.id),
-                "case_id": str(intervention.case_id) if intervention.case_id else None,
-                "enrollment_id": str(intervention.enrollment_id),
-                "program_id": str(intervention.program_id),
-                "cohort_id": str(enrollment.cohort_id),
-                "intervention_type": intervention.intervention_type,
-                "delivery_status": intervention.delivery_status,
-                "provider_correlation_id": intervention.provider_correlation_id,
-                "updated_at": intervention.updated_at.isoformat(),
-            })
-        elif intervention.delivery_status == "delivered":
-            confirmed_outreach_count += 1
-        elif intervention.delivery_status == "in_flight":
-            in_flight_outreach_count += 1
-        elif intervention.delivery_status == "failed":
-            failed_outreach_count += 1
-
-    results = list(grouped.values())
-    return {
-        "filters": {
-            "institution_id": str(institution_id),
-            "program_id": str(program_id) if program_id else None,
-            "cohort_id": str(cohort_id) if cohort_id else None,
-            "action": action,
-            "window_start": window_start.isoformat() if window_start else None,
-            "window_end": window_end.isoformat() if window_end else None,
-        },
-        "eligible_denominator": sum(x["eligible_denominator"] for x in results),
-        "qualifying_count": sum(x["qualifying_count"] for x in results),
-        "coverage_gaps": sum(x["coverage_gaps"] for x in results),
-        "measured_count": sum(x["observation_count"] for x in results),
-        "unknown_deliveries_count": len(unknown_deliveries),
-        "confirmed_outreach_count": confirmed_outreach_count,
-        "in_flight_outreach_count": in_flight_outreach_count,
-        "failed_outreach_count": failed_outreach_count,
-        "unknown_deliveries": unknown_deliveries,
-        "results": results,
-        "scope_rechecked": True,
-    }
+    except OutcomeValidationError as exc:
+        raise HTTPException(422, str(exc))
 
 
 # ---------------------------------------------------------------------------
@@ -4998,3 +4921,707 @@ def reconcile_command_target_api(
     response.status_code = status_code
     response.headers["Idempotency-Replayed"] = str(replayed).lower()
     return body
+
+
+# ---------------------------------------------------------------------------
+# P5 — AD-01 IdP Group Mappings, Outcome Intelligence, and Readiness
+# ---------------------------------------------------------------------------
+
+
+class IdpGroupMappingCreateRequest(BaseModel):
+    institution_id: UUID
+    issuer: str = Field(min_length=1, max_length=500)
+    group_name: str = Field(min_length=1, max_length=200)
+    role: str = Field(min_length=1, max_length=60)
+    program_id: UUID | None = None
+    cohort_id: UUID | None = None
+    team_id: str | None = Field(default=None, max_length=100)
+    reason: str | None = Field(default=None, max_length=1000)
+
+
+class IdpGroupMappingActionRequest(BaseModel):
+    institution_id: UUID
+    expected_revision: int = Field(ge=1)
+    reason: str | None = Field(default=None, max_length=1000)
+
+
+class OutcomeWindowCreateRequest(BaseModel):
+    institution_id: UUID
+    program_id: UUID
+    cohort_id: UUID | None = None
+    title: str = Field(min_length=1, max_length=200)
+    qualifying_activity_definition: dict = Field(default_factory=dict)
+    window_start: datetime
+    window_end: datetime
+
+
+class OutcomeWindowCloseRequest(BaseModel):
+    institution_id: UUID
+    expected_revision: int = Field(ge=1)
+
+
+class OutcomeReviewTriggerRequest(BaseModel):
+    institution_id: UUID
+    configuration_id: UUID | None = None
+
+
+class RetentionPolicyUpsertRequest(BaseModel):
+    institution_id: UUID
+    ephemeral_idempotency_days: int = Field(default=30, ge=1)
+    audit_ledger_retention_days: int = Field(default=2555, ge=365)
+    targets_customer_approved: bool = False
+    policy_key: str = Field(default="default", min_length=1, max_length=80)
+
+
+class RetentionRunRequest(BaseModel):
+    institution_id: UUID
+    dry_run: bool = True
+
+
+class ReadinessMeasurementRequest(BaseModel):
+    institution_id: UUID
+    record_type: str = Field(min_length=1, max_length=40)
+    status: str = Field(min_length=1, max_length=30)
+    measured_metrics: dict = Field(default_factory=dict)
+    targets_customer_approved: bool = False
+    evidence_reference: str | None = Field(default=None, max_length=500)
+    notes: str | None = Field(default=None, max_length=1000)
+
+
+class RolloutDispositionRequest(BaseModel):
+    institution_id: UUID
+    disposition: str = Field(min_length=1, max_length=30)
+    targets_customer_approved: bool = False
+    evidence_reference: str | None = Field(default=None, max_length=500)
+    notes: str | None = Field(default=None, max_length=1000)
+
+
+def _p5_error(session: Session, exc: Exception) -> None:
+    session.rollback()
+    if isinstance(exc, (AccessDenied, PermissionError)):
+        raise HTTPException(403, str(exc))
+    if isinstance(exc, (AccessGrantNotFound, IdpMappingNotFound, OutcomeNotFound, LookupError)):
+        raise HTTPException(404, "Resource not found.")
+    if isinstance(
+        exc,
+        (
+            AccessRevisionConflict,
+            IdpMappingRevisionConflict,
+            OutcomeConflict,
+            ReadinessPolicyBlock,
+        ),
+    ):
+        raise HTTPException(409, str(exc))
+    if isinstance(
+        exc,
+        (
+            AccessValidationError,
+            OutcomeValidationError,
+            ReadinessValidationError,
+            ValueError,
+        ),
+    ):
+        raise HTTPException(422, str(exc))
+    raise exc
+
+
+@router.get("/access/group-mappings", tags=["P5 IdP Group Mapping"])
+def list_idp_group_mappings_api(
+    institution_id: UUID,
+    issuer: str | None = None,
+    group_name: str | None = None,
+    status: str | None = None,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+    idp_groups: tuple[str, ...] = Depends(get_verified_idp_groups),
+):
+    access = _access(session, principal, institution_id, idp_groups=idp_groups)
+    if not scope_allows(
+        access,
+        institution_id=institution_id,
+        required_roles={"access_administrator", "auditor"},
+    ):
+        raise HTTPException(403, "IdP group mapping visibility requires access_administrator or auditor scope.")
+    return list_idp_group_mappings(
+        session,
+        institution_id=institution_id,
+        issuer=issuer,
+        group_name=group_name,
+        status=status,
+    )
+
+
+@router.post("/access/group-mappings/preview", tags=["P5 IdP Group Mapping"])
+def preview_idp_group_mapping_api(
+    payload: IdpGroupMappingCreateRequest,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+    idp_groups: tuple[str, ...] = Depends(get_verified_idp_groups),
+):
+    _access(session, principal, payload.institution_id, idp_groups=idp_groups)
+    session.rollback()
+    try:
+        return preview_idp_group_mapping(
+            session,
+            actor_id=principal.user_id,
+            institution_id=payload.institution_id,
+            issuer=payload.issuer,
+            group_name=payload.group_name,
+            role=payload.role,
+            program_id=payload.program_id,
+            cohort_id=payload.cohort_id,
+            team_id=payload.team_id,
+            reason=payload.reason,
+            actor_groups=idp_groups,
+        )
+    except Exception as exc:
+        _p5_error(session, exc)
+
+
+@router.post("/access/group-mappings", status_code=201, tags=["P5 IdP Group Mapping"])
+def create_idp_group_mapping_api(
+    payload: IdpGroupMappingCreateRequest,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+    idp_groups: tuple[str, ...] = Depends(get_verified_idp_groups),
+):
+    _access(session, principal, payload.institution_id, idp_groups=idp_groups)
+    session.rollback()
+    try:
+        return create_idp_group_mapping_draft(
+            session,
+            actor_id=principal.user_id,
+            institution_id=payload.institution_id,
+            issuer=payload.issuer,
+            group_name=payload.group_name,
+            role=payload.role,
+            program_id=payload.program_id,
+            cohort_id=payload.cohort_id,
+            team_id=payload.team_id,
+            reason=payload.reason,
+            actor_groups=idp_groups,
+        )
+    except Exception as exc:
+        _p5_error(session, exc)
+
+
+@router.post("/access/group-mappings/{mapping_id}/preview", tags=["P5 IdP Group Mapping"])
+def preview_existing_idp_group_mapping_api(
+    mapping_id: UUID,
+    payload: IdpGroupMappingActionRequest,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+    idp_groups: tuple[str, ...] = Depends(get_verified_idp_groups),
+):
+    _access(session, principal, payload.institution_id, idp_groups=idp_groups)
+    row = session.execute(
+        select(IdpGroupMapping).where(
+            IdpGroupMapping.institution_id == payload.institution_id,
+            IdpGroupMapping.id == mapping_id,
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(404, "Resource not found.")
+    issuer_val = row.issuer
+    group_val = row.group_name
+    role_val = row.role
+    prog_val = row.program_id
+    cohort_val = row.cohort_id
+    team_val = row.team_id
+    session.rollback()
+    try:
+        return preview_idp_group_mapping(
+            session,
+            actor_id=principal.user_id,
+            institution_id=payload.institution_id,
+            issuer=issuer_val,
+            group_name=group_val,
+            role=role_val,
+            program_id=prog_val,
+            cohort_id=cohort_val,
+            team_id=team_val,
+            mapping_id=mapping_id,
+            expected_revision=payload.expected_revision,
+            reason=payload.reason,
+            actor_groups=idp_groups,
+        )
+    except Exception as exc:
+        _p5_error(session, exc)
+
+
+@router.post("/access/group-mappings/{mapping_id}/publish", tags=["P5 IdP Group Mapping"])
+def publish_idp_group_mapping_api(
+    mapping_id: UUID,
+    payload: IdpGroupMappingActionRequest,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+    idp_groups: tuple[str, ...] = Depends(get_verified_idp_groups),
+):
+    _access(session, principal, payload.institution_id, idp_groups=idp_groups)
+    session.rollback()
+    try:
+        return publish_idp_group_mapping(
+            session,
+            actor_id=principal.user_id,
+            institution_id=payload.institution_id,
+            mapping_id=mapping_id,
+            expected_revision=payload.expected_revision,
+            reason=payload.reason,
+            actor_groups=idp_groups,
+        )
+    except Exception as exc:
+        _p5_error(session, exc)
+
+
+@router.post("/access/group-mappings/{mapping_id}/revoke", tags=["P5 IdP Group Mapping"])
+def revoke_idp_group_mapping_api(
+    mapping_id: UUID,
+    payload: IdpGroupMappingActionRequest,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+    idp_groups: tuple[str, ...] = Depends(get_verified_idp_groups),
+):
+    _access(session, principal, payload.institution_id, idp_groups=idp_groups)
+    session.rollback()
+    try:
+        return revoke_idp_group_mapping(
+            session,
+            actor_id=principal.user_id,
+            institution_id=payload.institution_id,
+            mapping_id=mapping_id,
+            expected_revision=payload.expected_revision,
+            reason=payload.reason,
+        )
+    except Exception as exc:
+        _p5_error(session, exc)
+
+
+@router.get("/outcome-windows", tags=["P5 Outcomes"])
+def list_outcome_windows_api(
+    institution_id: UUID,
+    program_id: UUID | None = None,
+    cohort_id: UUID | None = None,
+    status: str | None = None,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+    idp_groups: tuple[str, ...] = Depends(get_verified_idp_groups),
+):
+    access = _access(session, principal, institution_id, idp_groups=idp_groups)
+    return {
+        "items": list_outcome_windows(
+            session,
+            access=access,
+            institution_id=institution_id,
+            program_id=program_id,
+            cohort_id=cohort_id,
+            status=status,
+        )
+    }
+
+
+@router.post("/outcome-windows", status_code=201, tags=["P5 Outcomes"])
+def create_outcome_window_api(
+    payload: OutcomeWindowCreateRequest,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+    idp_groups: tuple[str, ...] = Depends(get_verified_idp_groups),
+):
+    access = _access(session, principal, payload.institution_id, idp_groups=idp_groups)
+    if not scope_allows(
+        access,
+        institution_id=payload.institution_id,
+        program_id=payload.program_id,
+        cohort_id=payload.cohort_id,
+        required_roles={"program_owner", "academic_operations_manager"},
+    ):
+        raise HTTPException(403, "Creating outcome windows requires program_owner or academic_operations_manager scope.")
+    session.rollback()
+    try:
+        return create_outcome_window(
+            session,
+            actor_id=principal.user_id,
+            institution_id=payload.institution_id,
+            program_id=payload.program_id,
+            cohort_id=payload.cohort_id,
+            title=payload.title,
+            qualifying_activity_definition=payload.qualifying_activity_definition,
+            window_start=payload.window_start,
+            window_end=payload.window_end,
+        )
+    except Exception as exc:
+        _p5_error(session, exc)
+
+
+@router.post("/outcome-windows/{window_id}/close", tags=["P5 Outcomes"])
+def close_outcome_window_api(
+    window_id: UUID,
+    payload: OutcomeWindowCloseRequest,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+    idp_groups: tuple[str, ...] = Depends(get_verified_idp_groups),
+):
+    from backend.app.models.p5_outcomes import OutcomeWindow
+
+    access = _access(session, principal, payload.institution_id, idp_groups=idp_groups)
+    win = session.scalar(
+        select(OutcomeWindow).where(
+            OutcomeWindow.institution_id == payload.institution_id,
+            OutcomeWindow.id == window_id,
+        )
+    )
+    if win is None:
+        raise HTTPException(404, "Resource not found.")
+    if not scope_allows(
+        access,
+        institution_id=payload.institution_id,
+        program_id=win.program_id,
+        cohort_id=win.cohort_id,
+        required_roles={"program_owner", "academic_operations_manager"},
+    ):
+        raise HTTPException(403, "Closing outcome windows requires authorized scope.")
+    session.rollback()
+    try:
+        return close_outcome_window(
+            session,
+            actor_id=principal.user_id,
+            institution_id=payload.institution_id,
+            window_id=window_id,
+            expected_revision=payload.expected_revision,
+            access=access,
+        )
+    except Exception as exc:
+        _p5_error(session, exc)
+
+
+@router.post("/outcome-windows/{window_id}/review", status_code=201, tags=["P5 Outcomes"])
+def trigger_outcome_review_api(
+    window_id: UUID,
+    payload: OutcomeReviewTriggerRequest,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+    idp_groups: tuple[str, ...] = Depends(get_verified_idp_groups),
+):
+    access = _access(session, principal, payload.institution_id, idp_groups=idp_groups)
+    session.rollback()
+    try:
+        with session.begin():
+            return trigger_outcome_review(
+                session,
+                access=access,
+                institution_id=payload.institution_id,
+                window_id=window_id,
+                configuration_id=payload.configuration_id,
+            )
+    except Exception as exc:
+        _p5_error(session, exc)
+
+
+@router.get("/outcomes/drilldown", tags=["P5 Outcomes"])
+def get_outcome_drilldown_api(
+    institution_id: UUID,
+    program_id: UUID | None = None,
+    cohort_id: UUID | None = None,
+    action: str | None = Query(default=None, max_length=100),
+    include_inadequate: bool = True,
+    window_start: datetime | None = None,
+    window_end: datetime | None = None,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+    idp_groups: tuple[str, ...] = Depends(get_verified_idp_groups),
+):
+    access = _access(session, principal, institution_id, idp_groups=idp_groups)
+    has_scope_role = any(
+        g.role in OUTCOME_PERMITTED_ROLES
+        and (program_id is None or g.program_id is None or g.program_id == program_id)
+        and (cohort_id is None or g.cohort_id is None or g.cohort_id == cohort_id)
+        for g in access.grants
+    )
+    if not has_scope_role:
+        raise HTTPException(403, "Outcome drilldown requires authorized role.")
+    try:
+        return get_outcome_drilldown(
+            session,
+            access=access,
+            institution_id=institution_id,
+            program_id=program_id,
+            cohort_id=cohort_id,
+            action=action,
+            include_inadequate=include_inadequate,
+            window_start=window_start,
+            window_end=window_end,
+        )
+    except OutcomeValidationError as exc:
+        raise HTTPException(422, str(exc))
+
+
+@router.get("/outcomes/trail", tags=["P5 Outcomes"])
+def get_outcome_trail_api(
+    institution_id: UUID,
+    enrollment_id: UUID | None = None,
+    case_id: UUID | None = None,
+    intervention_id: UUID | None = None,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+    idp_groups: tuple[str, ...] = Depends(get_verified_idp_groups),
+):
+    access = _access(session, principal, institution_id, idp_groups=idp_groups)
+    try:
+        return get_outcome_lifecycle_trail(
+            session,
+            access=access,
+            institution_id=institution_id,
+            enrollment_id=enrollment_id,
+            case_id=case_id,
+            intervention_id=intervention_id,
+        )
+    except Exception as exc:
+        _p5_error(session, exc)
+
+
+@router.get("/outcomes/export", tags=["P5 Outcomes"])
+def export_outcomes_api(
+    institution_id: UUID,
+    program_id: UUID | None = None,
+    cohort_id: UUID | None = None,
+    action: str | None = Query(default=None, max_length=100),
+    include_inadequate: bool = True,
+    window_start: datetime | None = None,
+    window_end: datetime | None = None,
+    export_format: str = Query(default="csv", alias="format"),
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+    idp_groups: tuple[str, ...] = Depends(get_verified_idp_groups),
+):
+    """Export scoped outcomes in CSV or JSON; enforces current grants + IdP group membership."""
+    access = _access(session, principal, institution_id, idp_groups=idp_groups)
+    if not any(g.role in OUTCOME_PERMITTED_ROLES for g in access.grants):
+        raise HTTPException(403, "Outcome export requires authorized role.")
+    if program_id is not None and not scope_allows(
+        access,
+        institution_id=institution_id,
+        program_id=program_id,
+        cohort_id=cohort_id,
+        required_roles=OUTCOME_PERMITTED_ROLES,
+    ):
+        raise HTTPException(403, "Requested program scope is not authorized.")
+
+    if export_format == "json":
+        drilldown = get_outcome_drilldown(
+            session,
+            access=access,
+            institution_id=institution_id,
+            program_id=program_id,
+            cohort_id=cohort_id,
+            action=action,
+            include_inadequate=include_inadequate,
+            window_start=window_start,
+            window_end=window_end,
+        )
+        return drilldown
+
+    if export_format != "csv":
+        raise HTTPException(422, "format must be 'csv' or 'json'.")
+
+    csv_body, count, program_ids = export_scoped_outcomes_csv(
+        session,
+        access=access,
+        institution_id=institution_id,
+        program_id=program_id,
+        cohort_id=cohort_id,
+        action=action,
+        include_inadequate=include_inadequate,
+        window_start=window_start,
+        window_end=window_end,
+    )
+    return Response(
+        content=csv_body,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="cohortops-outcomes-export.csv"',
+            "X-Export-Count": str(count),
+            "X-Scope-Programs": ",".join(program_ids),
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.get("/readiness", tags=["P5 Readiness"])
+def get_readiness_overview_api(
+    institution_id: UUID,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+    idp_groups: tuple[str, ...] = Depends(get_verified_idp_groups),
+):
+    access = _access(session, principal, institution_id, idp_groups=idp_groups)
+    try:
+        require_readiness_access(access, institution_id=institution_id, admin=False)
+        return get_readiness_overview(session, institution_id=institution_id)
+    except Exception as exc:
+        _p5_error(session, exc)
+
+
+@router.put("/readiness/retention-policy", tags=["P5 Readiness"])
+def upsert_retention_policy_api(
+    payload: RetentionPolicyUpsertRequest,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+    idp_groups: tuple[str, ...] = Depends(get_verified_idp_groups),
+):
+    access = _access(session, principal, payload.institution_id, idp_groups=idp_groups)
+    try:
+        require_readiness_access(access, institution_id=payload.institution_id, admin=True)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc))
+    session.rollback()
+    try:
+        return upsert_retention_policy(
+            session,
+            actor_id=principal.user_id,
+            institution_id=payload.institution_id,
+            ephemeral_idempotency_days=payload.ephemeral_idempotency_days,
+            audit_ledger_retention_days=payload.audit_ledger_retention_days,
+            targets_customer_approved=payload.targets_customer_approved,
+            policy_key=payload.policy_key,
+        )
+    except Exception as exc:
+        _p5_error(session, exc)
+
+
+@router.post("/readiness/retention-runs", status_code=201, tags=["P5 Readiness"])
+def run_retention_evaluation_api(
+    payload: RetentionRunRequest,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+    idp_groups: tuple[str, ...] = Depends(get_verified_idp_groups),
+):
+    access = _access(session, principal, payload.institution_id, idp_groups=idp_groups)
+    try:
+        require_readiness_access(access, institution_id=payload.institution_id, admin=True)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc))
+    session.rollback()
+    try:
+        return run_retention_evaluation(
+            session,
+            actor_id=principal.user_id,
+            institution_id=payload.institution_id,
+            dry_run=payload.dry_run,
+        )
+    except Exception as exc:
+        _p5_error(session, exc)
+
+
+@router.post("/readiness/measurements", status_code=201, tags=["P5 Readiness"])
+def record_readiness_measurement_api(
+    payload: ReadinessMeasurementRequest,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+    idp_groups: tuple[str, ...] = Depends(get_verified_idp_groups),
+):
+    access = _access(session, principal, payload.institution_id, idp_groups=idp_groups)
+    try:
+        require_readiness_access(access, institution_id=payload.institution_id, admin=True)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc))
+    session.rollback()
+    try:
+        return record_readiness_measurement(
+            session,
+            actor_id=principal.user_id,
+            institution_id=payload.institution_id,
+            record_type=payload.record_type,
+            status=payload.status,
+            measured_metrics=payload.measured_metrics,
+            targets_customer_approved=payload.targets_customer_approved,
+            evidence_reference=payload.evidence_reference,
+            notes=payload.notes,
+        )
+    except Exception as exc:
+        _p5_error(session, exc)
+
+
+@router.post("/readiness/rollout-disposition", status_code=201, tags=["P5 Readiness"])
+def set_rollout_disposition_api(
+    payload: RolloutDispositionRequest,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+    idp_groups: tuple[str, ...] = Depends(get_verified_idp_groups),
+):
+    access = _access(session, principal, payload.institution_id, idp_groups=idp_groups)
+    try:
+        require_readiness_access(access, institution_id=payload.institution_id, admin=True)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc))
+    session.rollback()
+    try:
+        return set_rollout_disposition(
+            session,
+            actor_id=principal.user_id,
+            institution_id=payload.institution_id,
+            disposition=payload.disposition,
+            targets_customer_approved=payload.targets_customer_approved,
+            evidence_reference=payload.evidence_reference,
+            notes=payload.notes,
+        )
+    except Exception as exc:
+        _p5_error(session, exc)
+
+
+@router.get("/outcomes/reviews", tags=["P5 Outcomes"])
+def list_outcome_reviews_api(
+    institution_id: UUID,
+    program_id: UUID | None = None,
+    cohort_id: UUID | None = None,
+    session: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_user),
+    idp_groups: tuple[str, ...] = Depends(get_verified_idp_groups),
+):
+    """List persisted outcome_review AgentRuns and validated non-causal summaries."""
+    access = _access(session, principal, institution_id, idp_groups=idp_groups)
+    stmt = (
+        select(AgentRun, AgentRunResult)
+        .outerjoin(
+            AgentRunResult,
+            and_(
+                AgentRunResult.agent_run_id == AgentRun.id,
+                AgentRunResult.institution_id == AgentRun.institution_id,
+            ),
+        )
+        .where(
+            AgentRun.institution_id == institution_id,
+            AgentRun.capability == "outcome_review",
+        )
+        .order_by(AgentRun.queued_at.desc())
+        .limit(50)
+    )
+    if program_id is not None:
+        stmt = stmt.where(AgentRun.program_id == program_id)
+    if cohort_id is not None:
+        stmt = stmt.where(AgentRun.cohort_id == cohort_id)
+
+    items = []
+    for run, result in session.execute(stmt).all():
+        visible, include_traces = _agent_run_visible(session, access, run)
+        if not visible:
+            continue
+        item = {
+            "id": str(run.id),
+            "institution_id": str(run.institution_id),
+            "program_id": str(run.program_id),
+            "cohort_id": str(run.cohort_id) if run.cohort_id else None,
+            "window_id": run.trigger_reference,
+            "window_revision": run.trigger_revision,
+            "status": run.status,
+            "queued_at": run.queued_at.isoformat(),
+            "finished_at": run.finished_at.isoformat() if run.finished_at else None,
+            "explanation": result.explanation if result is not None else None,
+        }
+        if include_traces:
+            item["failure_code"] = run.failure_code
+            item["configuration_id"] = (
+                str(run.configuration_id) if run.configuration_id else None
+            )
+            item["configuration_revision"] = run.configuration_revision
+        items.append(item)
+
+    return {"items": items, "count": len(items)}

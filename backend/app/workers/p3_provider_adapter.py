@@ -43,6 +43,14 @@ def generate_p3_explanation(
     ):
         raise P3ProviderError("invalid_timeout")
 
+    outcome_rule = (
+        " For outcome_review, describe only observed counts and coverage exclusions "
+        "in the supplied window; never claim causal impact or attribute change solely "
+        "to an intervention."
+        if capability == "outcome_review"
+        else ""
+    )
+
     prompt = (
         "You are an explanation-only component in an academic operations "
         "system. Explain only the supplied deterministic facts. "
@@ -51,7 +59,7 @@ def generate_p3_explanation(
         "Return JSON with summary, reasons (maximum 5), confidence_note, and "
         "citations (each referencing exact source_type, source_id, and revision "
         "from the supplied facts only — never fabricate or extrapolate IDs). "
-        "Explicitly acknowledge evidence limitations.\n\n"
+        f"Explicitly acknowledge evidence limitations.{outcome_rule}\n\n"
         f"Capability: {capability}\n"
         f"Deterministic facts: {facts}"
     )

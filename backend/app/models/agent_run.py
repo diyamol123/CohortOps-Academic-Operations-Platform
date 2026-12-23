@@ -123,6 +123,9 @@ class AgentRun(Base):
             OR
             (capability = 'learner_case_preparation'
                 AND case_id IS NOT NULL AND cohort_id IS NULL)
+            OR
+            (capability = 'outcome_review'
+                AND case_id IS NULL)
             """,
             name="ck_agent_run_capability_subject",
         ),
@@ -167,14 +170,39 @@ class AgentRun(Base):
             "cohort_id", "trigger_revision",
             "configuration_id", "configuration_revision",
             unique=True,
-            postgresql_where="cohort_id IS NOT NULL AND configuration_id IS NOT NULL",
+            postgresql_where=(
+                "capability = 'cohort_investigation' "
+                "AND cohort_id IS NOT NULL AND configuration_id IS NOT NULL"
+            ),
         ),
         Index(
             "uq_agent_run_cohort_unconfigured",
             "institution_id", "program_id", "capability",
             "cohort_id", "trigger_revision",
             unique=True,
-            postgresql_where="cohort_id IS NOT NULL AND configuration_id IS NULL",
+            postgresql_where=(
+                "capability = 'cohort_investigation' "
+                "AND cohort_id IS NOT NULL AND configuration_id IS NULL"
+            ),
+        ),
+        Index(
+            "uq_agent_run_outcome_configured",
+            "institution_id", "program_id", "capability",
+            "trigger_reference", "trigger_revision",
+            "configuration_id", "configuration_revision",
+            unique=True,
+            postgresql_where=(
+                "capability = 'outcome_review' AND configuration_id IS NOT NULL"
+            ),
+        ),
+        Index(
+            "uq_agent_run_outcome_unconfigured",
+            "institution_id", "program_id", "capability",
+            "trigger_reference", "trigger_revision",
+            unique=True,
+            postgresql_where=(
+                "capability = 'outcome_review' AND configuration_id IS NULL"
+            ),
         ),
         Index(
             "uq_agent_run_case_configured",

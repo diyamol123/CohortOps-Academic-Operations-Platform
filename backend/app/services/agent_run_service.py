@@ -11,11 +11,13 @@ from backend.app.models.academic import Cohort, Program
 from backend.app.models.agent_run import AgentRun
 from backend.app.models.cases import CaseEvent, SupportCase
 from backend.app.models.configuration import Configuration, ConfigurationRevision
+from backend.app.models.p5_outcomes import OutcomeWindow
 from backend.app.models.signals import Signal
 
 
 COHORT_INVESTIGATION = "cohort_investigation"
 LEARNER_CASE_PREPARATION = "learner_case_preparation"
+OUTCOME_REVIEW = "outcome_review"
 
 
 class AgentRunError(Exception):
@@ -121,7 +123,11 @@ def enqueue_agent_run(
     program_id = _uuid(program_id, "program_id")
     subject_id = _uuid(subject_id, "subject_id")
 
-    if capability not in {COHORT_INVESTIGATION, LEARNER_CASE_PREPARATION}:
+    if capability not in {
+        COHORT_INVESTIGATION,
+        LEARNER_CASE_PREPARATION,
+        OUTCOME_REVIEW,
+    }:
         raise ValueError("Unsupported P3 agent capability.")
 
     if (
@@ -144,9 +150,12 @@ def enqueue_agent_run(
     try:
         _uuid(trigger_reference, "trigger_reference")
     except ValueError as exc:
-        expected_trigger = (
-            "signal ID" if capability == COHORT_INVESTIGATION else "case event ID"
-        )
+        if capability == COHORT_INVESTIGATION:
+            expected_trigger = "signal ID"
+        elif capability == LEARNER_CASE_PREPARATION:
+            expected_trigger = "case event ID"
+        else:
+            expected_trigger = "outcome window ID"
         raise AgentRunSubjectNotFound(
             f"This capability requires a valid {expected_trigger} as trigger_reference."
         ) from exc
@@ -201,7 +210,7 @@ def enqueue_agent_run(
                 )
             cohort_id = cohort.id
 
-        else:
+        elif capability == LEARNER_CASE_PREPARATION:
             case = session.scalar(
                 select(SupportCase)
                 .where(
@@ -234,6 +243,35 @@ def enqueue_agent_run(
                     "Trigger case event does not belong to this case, scope, and revision."
                 )
             case_id = case.id
+
+        else:
+            window_id = _uuid(trigger_reference, "trigger_reference")
+            if window_id != subject_id:
+                raise AgentRunSubjectNotFound(
+                    "Outcome review subject_id and trigger_reference must match the outcome window ID."
+                )
+            window = session.scalar(
+                select(OutcomeWindow)
+                .where(
+                    OutcomeWindow.id == window_id,
+                    OutcomeWindow.institution_id == institution_id,
+                    OutcomeWindow.program_id == program_id,
+                )
+                .with_for_update()
+            )
+            if window is None:
+                raise AgentRunSubjectNotFound(
+                    "Outcome window not found in the requested scope."
+                )
+            if window.revision != expected_revision:
+                raise AgentRunRevisionConflict(
+                    "Outcome window revision has changed."
+                )
+            if window.status not in {"closed", "reviewed"}:
+                raise AgentRunRevisionConflict(
+                    "Outcome window must be closed before triggering Outcome Review."
+                )
+            cohort_id = window.cohort_id
 
         published = _published_model_revision(
             session,
@@ -292,7 +330,11 @@ def enqueue_agent_run(
             AgentRun.trigger_revision == expected_revision,
         )
 
-        if cohort_id is not None:
+        if capability == OUTCOME_REVIEW:
+            existing_query = existing_query.where(
+                AgentRun.trigger_reference == trigger_reference
+            )
+        elif cohort_id is not None:
             existing_query = existing_query.where(
                 AgentRun.cohort_id == cohort_id
             )

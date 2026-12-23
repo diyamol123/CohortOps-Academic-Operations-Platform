@@ -13,7 +13,14 @@ from backend.app.db.session import get_db
 from backend.app.models.schemas import StudentCaseInput
 from backend.app.models.academic import Program
 from backend.app.models.configuration import Configuration, ConfigurationRevision
-from backend.app.security.oidc import AuthenticatedPrincipal, get_current_user
+from backend.app.security.oidc import (
+    AuthenticatedPrincipal,
+    _extract_groups_claim,
+    get_current_user,
+    reset_request_idp_groups,
+    set_request_idp_groups,
+    verify_oidc_token,
+)
 from backend.app.services.scope_service import (
     resolve_effective_access,
     scope_allows,
@@ -42,7 +49,22 @@ async def request_id_middleware(request: Request, call_next):
         request_id = str(uuid4())
 
     request.state.request_id = request_id
-    response = await call_next(request)
+    idp_groups: tuple[str, ...] = ()
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        raw_token = auth_header.split(" ", 1)[1].strip()
+        if raw_token:
+            try:
+                claims = verify_oidc_token(raw_token)
+                idp_groups = _extract_groups_claim(claims)
+            except Exception:
+                idp_groups = ()
+
+    groups_token = set_request_idp_groups(idp_groups)
+    try:
+        response = await call_next(request)
+    finally:
+        reset_request_idp_groups(groups_token)
     response.headers["X-Request-ID"] = request_id
     return response
 

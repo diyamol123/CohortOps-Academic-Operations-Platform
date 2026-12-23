@@ -6,7 +6,11 @@ import uuid
 from sqlalchemy import and_, false, or_, select
 from sqlalchemy.orm import Session
 
+from backend.app.models.academic import Cohort, Program
 from backend.app.models.access import AccessGrant, UserIdentity
+from backend.app.models.p5_outcomes import IdpGroupMapping
+from backend.app.models.teams import Team
+from backend.app.security.oidc import get_bound_idp_groups
 from backend.app.services.access_service import AccessDenied
 
 
@@ -32,11 +36,16 @@ def resolve_effective_access(
     *,
     user_id: uuid.UUID,
     institution_id: uuid.UUID,
+    idp_groups: tuple[str, ...] | None = None,
 ) -> EffectiveAccess:
-    """Resolve active grants from the database; do not use cached permissions."""
+    """Resolve active direct grants and published IdP group mappings from the DB."""
+
+    effective_groups = (
+        idp_groups if idp_groups is not None else get_bound_idp_groups()
+    )
 
     identity = session.execute(
-        select(UserIdentity.id).where(
+        select(UserIdentity).where(
             UserIdentity.id == user_id,
             UserIdentity.status == "active",
         )
@@ -53,7 +62,7 @@ def resolve_effective_access(
         )
     ).scalars().all()
 
-    grants = tuple(
+    grants = [
         ScopeGrant(
             grant_id=row.id,
             institution_id=row.institution_id,
@@ -63,9 +72,67 @@ def resolve_effective_access(
             team_id=row.team_id,
         )
         for row in rows
-    )
+    ]
 
-    return EffectiveAccess(user_id, institution_id, grants)
+    if effective_groups:
+        mapped_rows = session.execute(
+            select(IdpGroupMapping)
+            .outerjoin(
+                Program,
+                and_(
+                    Program.institution_id == IdpGroupMapping.institution_id,
+                    Program.id == IdpGroupMapping.program_id,
+                ),
+            )
+            .outerjoin(
+                Cohort,
+                and_(
+                    Cohort.institution_id == IdpGroupMapping.institution_id,
+                    Cohort.program_id == IdpGroupMapping.program_id,
+                    Cohort.id == IdpGroupMapping.cohort_id,
+                ),
+            )
+            .outerjoin(
+                Team,
+                and_(
+                    Team.institution_id == IdpGroupMapping.institution_id,
+                    Team.program_id == IdpGroupMapping.program_id,
+                    Team.id == IdpGroupMapping.team_id,
+                ),
+            )
+            .where(
+                IdpGroupMapping.institution_id == institution_id,
+                IdpGroupMapping.issuer == identity.issuer,
+                IdpGroupMapping.group_name.in_(effective_groups),
+                IdpGroupMapping.status == "published",
+                or_(
+                    IdpGroupMapping.program_id.is_(None),
+                    Program.status == "active",
+                ),
+                or_(
+                    IdpGroupMapping.cohort_id.is_(None),
+                    Cohort.status == "active",
+                ),
+                or_(
+                    IdpGroupMapping.team_id.is_(None),
+                    Team.status == "active",
+                ),
+            )
+        ).scalars().all()
+
+        for mapping in mapped_rows:
+            grants.append(
+                ScopeGrant(
+                    grant_id=mapping.id,
+                    institution_id=mapping.institution_id,
+                    role=mapping.role,
+                    program_id=mapping.program_id,
+                    cohort_id=mapping.cohort_id,
+                    team_id=mapping.team_id,
+                )
+            )
+
+    return EffectiveAccess(user_id, institution_id, tuple(grants))
 
 
 def scope_allows(

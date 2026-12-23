@@ -1,0 +1,32 @@
+{
+  "executed_at_utc": "2026-12-23T08:27:39.111440+00:00",
+  "provisional_targets": {
+    "outcomes_p95_ms": 500,
+    "load_error_rate_max": 0.0,
+    "targets_customer_approved": false
+  },
+  "live_backend_health_profile": {
+    "requests": 200,
+    "concurrency": 20,
+    "duration_seconds": 0.066,
+    "rps": 3037.18,
+    "p50_ms": 6.02,
+    "p95_ms": 7.69,
+    "p99_ms": 9.28,
+    "error_count": 0
+  },
+  "authenticated_outcome_load_profile": {
+    "requests": 160,
+    "concurrency": 16,
+    "duration_seconds": 1.146,
+    "rps": 139.56,
+    "p50_ms": 108.4,
+    "p95_ms": 180.94,
+    "p99_ms": 226.51,
+    "max_ms": 230.25,
+    "error_count": 0,
+    "cross_tenant_isolation_checks": 40,
+    "cross_tenant_isolation_passed": 40,
+    "cross_tenant_leaks": 0
+  }
+}

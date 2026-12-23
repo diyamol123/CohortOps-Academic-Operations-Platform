@@ -1,6 +1,7 @@
 """Provider-neutral OIDC access-token verification and identity resolution."""
 
 import os
+from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from functools import lru_cache
 from uuid import UUID
@@ -24,6 +25,25 @@ from backend.app.models.access import UserIdentity
 ALLOWED_ALGORITHMS = ["RS256", "ES256"]
 
 bearer_scheme = HTTPBearer(auto_error=False)
+
+_request_idp_groups: ContextVar[tuple[str, ...]] = ContextVar(
+    "_request_idp_groups", default=()
+)
+
+
+def set_request_idp_groups(groups: tuple[str, ...]) -> Token:
+    """Bind verified request-scoped IdP groups for the active ASGI request."""
+    return _request_idp_groups.set(groups)
+
+
+def reset_request_idp_groups(token: Token) -> None:
+    """Restore previous request-scoped IdP groups context cleanly."""
+    _request_idp_groups.reset(token)
+
+
+def get_bound_idp_groups() -> tuple[str, ...]:
+    """Return verified IdP groups bound to the current HTTP request, if any."""
+    return _request_idp_groups.get()
 
 
 class OIDCConfigurationError(RuntimeError):
@@ -131,3 +151,37 @@ def get_current_user(
         issuer=identity.issuer,
         subject=identity.subject,
     )
+
+
+def _extract_groups_claim(claims: dict) -> tuple[str, ...]:
+    """Normalize optional verified string groups claim from an OIDC token."""
+    raw = claims.get("groups")
+    if not isinstance(raw, list):
+        return ()
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        if isinstance(item, str):
+            val = item.strip()
+            if val and val not in seen:
+                seen.add(val)
+                cleaned.append(val)
+    return tuple(cleaned)
+
+
+def get_verified_idp_groups(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+) -> tuple[str, ...]:
+    """Extract verified OIDC groups when a valid Bearer token is present."""
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        return get_bound_idp_groups()
+    try:
+        claims = verify_oidc_token(credentials.credentials)
+    except (
+        OIDCConfigurationError,
+        PyJWKClientConnectionError,
+        InvalidTokenError,
+        PyJWKClientError,
+    ):
+        return ()
+    return _extract_groups_claim(claims)

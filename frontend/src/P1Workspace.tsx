@@ -4,6 +4,8 @@ import './P1Workspace.css'
 import P2Monitoring from './P2Monitoring'
 import P3AdminConfiguration from './P3AdminConfiguration'
 import P4TeamCapacity from './P4TeamCapacity'
+import P5GovernanceAndReadiness from './P5GovernanceAndReadiness'
+import P5OutcomeIntelligence from './P5OutcomeIntelligence'
 
 type Tab =
   | 'operations'
@@ -259,7 +261,12 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
     setNotice('')
     setSelectedRunDetail(null)
     try {
-      if (selectedTab === 'monitoring' || selectedTab === 'admin' || selectedTab === 'capacity') {
+      if (
+        selectedTab === 'monitoring' ||
+        selectedTab === 'admin' ||
+        selectedTab === 'capacity' ||
+        selectedTab === 'outcomes'
+      ) {
         setData(null)
         return
       }
@@ -741,12 +748,28 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
               void inspectCase(targetId)
             }}
           />
-        ) : tab === 'admin' ? (
-          <P3AdminConfiguration
+        ) : tab === 'outcomes' ? (
+          <P5OutcomeIntelligence
             institution={institution}
             program={program}
+            cohort={cohort}
             request={request}
+            getToken={getFreshAccessToken}
           />
+        ) : tab === 'admin' ? (
+          <>
+            <P3AdminConfiguration
+              institution={institution}
+              program={program}
+              request={request}
+            />
+            <P5GovernanceAndReadiness
+              institution={institution}
+              program={program}
+              cohort={cohort}
+              request={request}
+            />
+          </>
         ) : <>
         <section className="p1-panel">
           <div className="p1-heading">
@@ -774,49 +797,6 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
                   <strong>{show(record[key])}</strong>
                 </div>
               ))}
-            </div>
-          )}
-
-          {record && tab === 'outcomes' && (
-            <div className="p3-grid">
-              <div className="p1-metrics">
-                {['eligible_denominator', 'qualifying_count', 'measured_count', 'confirmed_outreach_count', 'unknown_deliveries_count'].map(key => (
-                  <div className="p1-metric" key={key}>
-                    <span>{key.replaceAll('_', ' ')}</span>
-                    <strong>{show(record[key])}</strong>
-                  </div>
-                ))}
-              </div>
-              {asArray(record.unknown_deliveries).length > 0 && (
-                <article className="p3-card">
-                  <span className="p3-badge warn">Unknown delivery hold · displayed separately from confirmed outreach</span>
-                  <h4>Pending Reconciliation ({show(record.unknown_deliveries_count)})</h4>
-                  <div className="p1-table-wrap">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Intervention</th>
-                          <th>Case</th>
-                          <th>Type</th>
-                          <th>Provider correlation</th>
-                          <th>Updated</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {asArray(record.unknown_deliveries).map((u, idx) => (
-                          <tr key={idx}>
-                            <td>{show(u.intervention_id)}</td>
-                            <td>{show(u.case_id)}</td>
-                            <td>{show(u.intervention_type)}</td>
-                            <td>{show(u.provider_correlation_id)}</td>
-                            <td>{show(u.updated_at)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </article>
-              )}
             </div>
           )}
 
@@ -1279,7 +1259,7 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
         )}
         </>}
       </main>
-      <footer className="p1-footer">CohortOps P1–P3 · Authenticated API workspace · No synthetic records</footer>
+      <footer className="p1-footer">CohortOps P1–P5 · Authenticated API workspace · No synthetic records</footer>
     </div>
   )
 }

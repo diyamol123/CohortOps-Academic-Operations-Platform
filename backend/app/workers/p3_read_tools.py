@@ -8,7 +8,9 @@ from backend.app.models.academic import Cohort
 from backend.app.models.cases import CaseEvent, FollowUp, SupportCase
 from backend.app.models.findings import FindingMembership, FindingRevision
 from backend.app.models.interventions import Intervention, OutcomeObservation
+from backend.app.models.learners import Enrollment
 from backend.app.models.learning_events import LearningEvent, LearningEventRevision
+from backend.app.models.p5_outcomes import OutcomeWindow
 from backend.app.models.signals import Signal
 
 
@@ -22,6 +24,7 @@ ALLOWED_CITATION_SOURCE_TYPES = {
     "learning_event_revision",
     "intervention",
     "outcome_observation",
+    "outcome_window",
 }
 
 
@@ -400,6 +403,135 @@ def execute_authorized_read_tools(
                     "tool": "read_intervention_outcomes",
                     "category": "intervention_outcomes",
                     "skipped": "max_tool_calls_reached",
+                })
+    elif run.capability == "outcome_review":
+        if "intervention_outcomes" not in categories:
+            raise ValueError("intervention_outcomes_not_allowed")
+        if calls_used >= max_tool_calls:
+            raise ValueError("tool_call_budget_exhausted")
+
+        window = session.scalar(
+            select(OutcomeWindow).where(
+                OutcomeWindow.id == UUID(run.trigger_reference),
+                OutcomeWindow.institution_id == run.institution_id,
+                OutcomeWindow.program_id == run.program_id,
+                OutcomeWindow.revision == run.trigger_revision,
+            )
+        )
+        if window is None or window.status not in {"closed", "reviewed"}:
+            raise ValueError("outcome_window_scope_changed")
+
+        _register_ref(allowed_refs, "outcome_window", window.id, window.revision)
+        _register_ref(allowed_refs, "outcome_window", window.id, None)
+
+        obs_stmt = (
+            select(OutcomeObservation, Intervention, Enrollment)
+            .join(
+                Intervention,
+                (Intervention.id == OutcomeObservation.intervention_id)
+                & (Intervention.institution_id == OutcomeObservation.institution_id)
+                & (Intervention.program_id == OutcomeObservation.program_id),
+            )
+            .join(
+                Enrollment,
+                (Enrollment.id == Intervention.enrollment_id)
+                & (Enrollment.institution_id == Intervention.institution_id)
+                & (Enrollment.program_id == Intervention.program_id),
+            )
+            .where(
+                OutcomeObservation.institution_id == run.institution_id,
+                OutcomeObservation.program_id == run.program_id,
+                OutcomeObservation.window_end >= window.window_start,
+                OutcomeObservation.window_start <= window.window_end,
+            )
+            .order_by(OutcomeObservation.observed_at.desc())
+        )
+        if window.cohort_id is not None:
+            obs_stmt = obs_stmt.where(Enrollment.cohort_id == window.cohort_id)
+
+        rows = session.execute(obs_stmt).all()
+        complete_rows = [
+            (obs, iv, enr) for obs, iv, enr in rows if obs.coverage_status == "complete"
+        ]
+        inadequate_count = len(rows) - len(complete_rows)
+
+        bounded_rows = complete_rows[:max_context_items]
+        for obs, iv, _enr in bounded_rows:
+            _register_ref(allowed_refs, "outcome_observation", obs.id, None)
+            _register_ref(allowed_refs, "intervention", iv.id, None)
+
+        complete_learners = len({enr.id for _obs, _iv, enr in complete_rows})
+        confirmed_contacts = sum(
+            1 for _obs, iv, _enr in complete_rows if iv.delivery_status == "delivered"
+        )
+        reengaged = sum(
+            1
+            for obs, _iv, _enr in complete_rows
+            if (
+                bool(obs.measured_value.get("reengaged"))
+                if isinstance(obs.measured_value, dict) and "reengaged" in obs.measured_value
+                else obs.qualifying_event_count > 0
+            )
+        )
+
+        facts["outcome_window"] = {
+            "id": str(window.id),
+            "title": window.title,
+            "program_id": str(window.program_id),
+            "cohort_id": str(window.cohort_id) if window.cohort_id else None,
+            "revision": window.revision,
+            "window_start": window.window_start.isoformat(),
+            "window_end": window.window_end.isoformat(),
+        }
+        facts["deterministic_outcomes"] = {
+            "complete_coverage_learners": complete_learners,
+            "complete_coverage_observations": len(complete_rows),
+            "confirmed_contacts": confirmed_contacts,
+            "observed_reengagements": reengaged,
+            "inadequate_coverage_excluded": inadequate_count,
+            "causal_claim_prohibited": True,
+        }
+        facts["sampled_observations"] = [
+            {
+                "observation_id": str(obs.id),
+                "intervention_id": str(iv.id),
+                "coverage_status": obs.coverage_status,
+                "qualifying_event_count": obs.qualifying_event_count,
+                "eligible_event_count": obs.eligible_event_count,
+            }
+            for obs, iv, _enr in bounded_rows
+        ]
+        calls_used += 1
+        tool_trace.append({
+            "tool": "read_outcome_window_summary",
+            "category": "intervention_outcomes",
+            "records": len(rows),
+        })
+
+        if (
+            "cohort_metrics" in categories
+            and window.cohort_id is not None
+            and calls_used < max_tool_calls
+        ):
+            cohort = session.scalar(
+                select(Cohort).where(
+                    Cohort.id == window.cohort_id,
+                    Cohort.institution_id == run.institution_id,
+                    Cohort.program_id == run.program_id,
+                )
+            )
+            if cohort is not None:
+                _register_ref(allowed_refs, "cohort", cohort.id, cohort.revision)
+                facts["cohort"] = {
+                    "id": str(cohort.id),
+                    "name": cohort.name,
+                    "revision": cohort.revision,
+                }
+                calls_used += 1
+                tool_trace.append({
+                    "tool": "read_outcome_cohort_metadata",
+                    "category": "cohort_metrics",
+                    "records": 1,
                 })
     else:
         raise ValueError("unsupported_capability")

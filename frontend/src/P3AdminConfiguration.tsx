@@ -40,6 +40,7 @@ const defaultProfile = (programId: string): Data => ({
   allowed_capabilities: [
     'cohort_investigation',
     'learner_case_preparation',
+    'outcome_review',
   ],
   program_scope: programId,
   data_categories: [

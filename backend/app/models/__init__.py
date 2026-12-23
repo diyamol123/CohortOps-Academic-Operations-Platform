@@ -99,6 +99,21 @@ __all__.append("IdentityRecoveryEvent")
 
 from backend.app.models.c02_controls import QuotaPolicyBootstrapEvent
 
+from backend.app.models.p5_outcomes import (
+    IdpGroupMapping,
+    IdpGroupMappingEvent,
+    OperationalReadinessRecord,
+    OutcomeWindow,
+    RetentionPolicy,
+)
+__all__.extend([
+    "OutcomeWindow",
+    "IdpGroupMapping",
+    "IdpGroupMappingEvent",
+    "RetentionPolicy",
+    "OperationalReadinessRecord",
+])
+
 from backend.app.models.agent_run import AgentRun
 __all__.append("AgentRun")
 
