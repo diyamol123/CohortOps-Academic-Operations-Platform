@@ -895,11 +895,14 @@ function AA004App() {
 }
 
 function App() {
-  const [workspace, setWorkspace] = useState<'p1' | 'aa004'>('p1')
+  const [workspace, setWorkspace] = useState<'p1' | 'aa004'>(() => {
+    const params = new URLSearchParams(window.location.search)
+    return params.get('demo') === 'aa004' ? 'aa004' : 'p1'
+  })
   return workspace === 'p1'
-    ? <P1Workspace onBack={() => setWorkspace('aa004')} />
+    ? <P1Workspace />
     : <div className="aa004-wrapper">
-        <div className="aa004-switch"><button type="button" onClick={() => setWorkspace('p1')}>Back to CohortOps P1</button></div>
+        <div className="aa004-switch"><button type="button" onClick={() => setWorkspace('p1')}>Return to CohortOps Workspace</button></div>
         <AA004App />
       </div>
 }

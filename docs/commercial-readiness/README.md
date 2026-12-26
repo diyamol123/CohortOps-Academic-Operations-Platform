@@ -1,23 +1,34 @@
-# CohortOps — Product Experience, Market Study & Commercial Readiness (Stage A: Steps 1–3 Review Package)
+# CohortOps — Product Experience, Market Study & Commercial Readiness (Stages A & B Package)
 
-- **Baseline Source Commit (Accepted P5):** `749067fad5e98875ff46cf80d404300c21ddc283` (Branch: `p5-outcomes-readiness-20261223`)
-- **Accepted P5 Maintainer Disposition:** `P5 — PASS WITH ACCEPTED LIMITATIONS — FUNCTIONAL DEVELOPMENT ACCEPTED.` (`P0–P5 — PLANNED FUNCTIONAL DEVELOPMENT COMPLETE FOR PROGRESSION.`, `Production rollout — OPEN / NOT APPROVED`)
+- **Baseline Source Commit (Accepted P5):** `749067fad5e98875ff46cf80d404300c21ddc283` (Branch: `p5-outcomes-readiness-20261223`, untouched)
+- **Approved Stage A Baseline:** `e20912d197510f71207657237bf3698cd6c3cb56` (Branch: `commercial-readiness-stage-a-20261225`)
+- **Active Stage B Branch:** `commercial-readiness-stage-b-20261225` (Steps 4–6 complete — UI/UX transformation, BIA & Knoa showcase scenario, and customer demonstration video)
+- **Accepted P5 Maintainer Disposition:** `P5 — PASS WITH ACCEPTED LIMITATIONS — FUNCTIONAL DEVELOPMENT ACCEPTED.` (`Production rollout — OPEN / NOT APPROVED`)
 - **Target Commercial Prospects:** **BIA (Boston Institute of Analytics)** & **Knoa Labs**
-- **Current Stage Status:** **STAGE A (§1–§11 DESIGN GATE) PREPARED FOR MAINTAINER UX DIRECTION REVIEW BEFORE CODE CHANGES (STEP 4)** — **Maintainer review and formal acceptance pending.**
-- **§2 Competitor Research & Visual Evidence Status:** **Complete with documented limitations — suitable for maintainer review** (`6` platforms researched across all 10 criteria; `13` official product/documentation visual captures inspected in [`references/`](./references/) [`8` original + `5` newly retrieved public product captures for Blackboard Illuminate & Civitas Learning]; **Jisc Learning Analytics / Study Goal** and live authenticated customer portals retained honestly as documented unavailable captures; never claimed as 100% live-tenant screenshot coverage).
+- **Current Stage Status:** **STAGE A APPROVED; STAGE B (STEPS 4–6) COMPLETE & VERIFIED FOR SUBMISSION REVIEW**
 
 ---
 
-## Governance & Gate Rule
+## Governance & Preservation Boundaries
 
-In accordance with the maintainer's **Product Experience, Market Study & Commercial Readiness** execution boundaries:
-1. **Zero application source edits, backend redesigns, or P0–P5 baseline changes** were made in Stage A (`749067fad5e98875ff46cf80d404300c21ddc283` remains untouched).
-2. **Step 4 UI/UX Enhancements**, **Step 5 Realistic Synthetic Customer Dataset**, and **Step 6 Customer-Facing Demo Video (5–7 min)** commence **only after** this Steps 1–3 package is reviewed and the proposed Product Experience direction is agreed.
-3. No unverified product capabilities, causal outcome claims, live Gemini execution, or live external messaging are represented as production-ready.
+1. **Zero P0–P5 engineering contract weakening:** Backend RBAC, tenant isolation, approval gates, consent guardrails, fail-closed external messaging/live Gemini defaults, immutable ledgers, and read-only Academic CRM ingestion remain preserved (`321 passed in 4.86s` on fresh DB at `f1b8c3d7e200 (head)`).
+2. **Synthetic customer data clarity:** All Step 5 showcase records use `BIA & Knoa Labs Showcase [SYNTHETIC DEMO]` (`@cohortops.example`) without altering `CohortOps Demonstration Institution` or real institutional data.
+3. **No unverified claims:** Causal outcome claims remain strictly excluded, and external pilot/production dependencies remain tracked openly in [`04_CONSOLIDATED_PRODUCT_GAP_REGISTER.md`](./04_CONSOLIDATED_PRODUCT_GAP_REGISTER.md).
 
 ---
 
-## Stage A Deliverable Index
+## Stage B Deliverable Index (Steps 4–6)
+
+| Document / Artifact | Steps Covered | Contents Summary |
+|---|---|---|
+| [`screenshots/STEP4_VISUAL_EVIDENCE.md`](./screenshots/STEP4_VISUAL_EVIDENCE.md) | **Step 4 (`UI-01`–`UI-09`)** | Master visual & architectural matrix (`before/` -> public `references/` -> live Chrome `after/` across all `6+1` screens, `5` Role Lenses, `5` Admin sub-tabs, `390×844` mobile & `evidence/UI-01..09.md`). |
+| [`STEP5_CUSTOMER_DEMO_SCENARIO.md`](./STEP5_CUSTOMER_DEMO_SCENARIO.md) | **Step 5 (`BIA & Knoa`)** | Reproducible idempotent showcase guide (`22` synthetic learners, `3` signals, `7` cases, `CaseBrief`, draft proposal, `1` ambiguous delivery, `20` verified outcomes, `42% -> 64% -> 94%` trail) + `7` live showcase captures (`screenshots/showcase/`). |
+| [`demo/seed_bia_knoa_showcase.py`](./demo/seed_bia_knoa_showcase.py) | **Step 5 Seeder** | Idempotent PostgreSQL showcase script strictly scoped to `b41cac3a-4379-501b-89e7-4a12b101511a`. |
+| [`STEP6_CUSTOMER_DEMO_AND_SUBMISSION.md`](./STEP6_CUSTOMER_DEMO_AND_SUBMISSION.md) | **Step 6 Package** | Customer presentation guide, full time-coded video narration (`0:00–5:53`), final verification results, gap register disposition, and draft Stage B maintainer submission comment. |
+| [`demo/CohortOps-Product-Demonstration-20261226.mp4`](./demo/CohortOps-Product-Demonstration-20261226.mp4) | **Step 6 Video** | Narrated `1920×1080` (`24fps`, `352.62s` / `5m 53s`, `66 MB`, SHA-256 `cba5d1b1...`) customer demonstration tailored to BIA & Knoa Labs. |
+| `STAGE_B_SOURCE_COVERAGE_MANIFEST.md` *(attached externally)* | **Stage B Bundle** | Commit-pinned Repomix file-count reconciliation, SHA-256 checksum, and explicit exclusion manifest. |
+
+## Stage A Deliverable Index (Steps 1–3, Approved Baseline)
 
 | Document | Steps Covered | Contents Summary |
 |---|---|---|

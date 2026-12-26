@@ -1,15 +1,64 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { formatDateTime, formatShortDate, humanizeCode, shortHandle } from './ui/enterpriseModel'
 
 type Data = Record<string, unknown>
 type Request = (path: string, options?: RequestInit) => Promise<Data | null>
 
-function show(value: unknown): string {
-  if (value === null || value === undefined || value === '') return '—'
-  return typeof value === 'object' ? JSON.stringify(value, null, 2) : String(value)
-}
+const ACTION_FILTER_OPTIONS = [
+  { value: '', label: 'All Support Actions' },
+  { value: 'academic_follow_up', label: 'Academic Follow-Up' },
+  { value: 'missed_milestone_check_in', label: 'Missed Milestone Check-In' },
+  { value: 'counselor_assignment_check_in', label: 'Counselor Assignment Check-In' },
+]
 
 function asArray(value: unknown): Data[] {
   return Array.isArray(value) ? (value as Data[]) : []
+}
+
+function asNum(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0
+}
+
+function formatPct(rate: unknown): string {
+  if (typeof rate !== 'number' || !Number.isFinite(rate)) return '0.0%'
+  return `${(rate * 100).toFixed(1)}%`
+}
+
+function formatExclusionReason(status: unknown, raw: unknown): string {
+  const cov = String(status ?? '')
+  if (cov === 'partial') return 'Partial activity feed excluded from rate denominator'
+  if (cov === 'incomplete') return 'Incomplete activity feed excluded from rate denominator'
+  if (cov === 'unknown') return 'Unverified coverage status excluded from rate denominator'
+  return humanizeCode(raw)
+}
+
+function windowStatusBadge(status: unknown): { label: string; cls: string } {
+  const s = String(status ?? '')
+  if (s === 'reviewed') return { label: 'Reviewed', cls: 'co-pill-ok' }
+  if (s === 'closed') return { label: 'Closed — Ready for Review', cls: 'co-pill-info' }
+  if (s === 'open') return { label: 'Collecting Activity', cls: 'co-pill-warn' }
+  return { label: humanizeCode(s), cls: 'co-pill-neutral' }
+}
+
+function reviewSummaryContent(explanation: unknown): { summary: string; reasons: string[]; note: string } {
+  if (!explanation || typeof explanation !== 'object') {
+    return {
+      summary: typeof explanation === 'string' ? explanation : '',
+      reasons: [],
+      note: '',
+    }
+  }
+  const obj = explanation as Data
+  return {
+    summary: typeof obj.summary === 'string' ? obj.summary : '',
+    reasons: Array.isArray(obj.reasons) ? obj.reasons.map(String) : [],
+    note:
+      typeof obj.confidence_note === 'string'
+        ? obj.confidence_note
+        : typeof obj.disclaimer === 'string'
+          ? obj.disclaimer
+          : '',
+  }
 }
 
 export default function P5OutcomeIntelligence({
@@ -120,7 +169,7 @@ export default function P5OutcomeIntelligence({
       anchor.download = 'cohortops-outcomes-export.csv'
       anchor.click()
       URL.revokeObjectURL(url)
-      setNotice(`Exported ${countHeader} scoped outcome row(s).`)
+      setNotice(`Exported ${countHeader} scoped outcome record(s) to CSV.`)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Outcome CSV export failed.')
     } finally {
@@ -131,7 +180,7 @@ export default function P5OutcomeIntelligence({
   async function handleCreateWindow(event: FormEvent) {
     event.preventDefault()
     if (!institution.trim() || !program.trim()) {
-      setError('Select an institution and program to create an observation window.')
+      setError('Select a specific Programme in the scope bar before creating an observation window.')
       return
     }
     setLoading(true)
@@ -155,7 +204,7 @@ export default function P5OutcomeIntelligence({
           window_end: windowEnd ? new Date(windowEnd).toISOString() : now.toISOString(),
         }),
       })
-      setNotice('Observation window created.')
+      setNotice('Observation window created and tracking qualifying learner activity.')
       await loadAll()
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to create observation window.')
@@ -169,7 +218,7 @@ export default function P5OutcomeIntelligence({
     setError('')
     setNotice('')
     try {
-      const closed = await request(`/outcome-windows/${show(win.id)}/close`, {
+      const closed = await request(`/outcome-windows/${String(win.id ?? '')}/close`, {
         method: 'POST',
         body: JSON.stringify({
           institution_id: institution,
@@ -179,12 +228,12 @@ export default function P5OutcomeIntelligence({
       const autoRev = (closed?.auto_triggered_review ?? null) as Data | null
       setNotice(
         autoRev
-          ? `Observation window closed and Outcome Review auto-triggered (${show(autoRev.status)}).`
-          : 'Observation window closed.',
+          ? `Observation window closed and bounded Outcome Review initiated (${humanizeCode(autoRev.status)}).`
+          : 'Observation window closed cleanly.',
       )
       await loadAll()
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Unable to close window.')
+      setError(e instanceof Error ? e.message : 'Unable to close observation window.')
     } finally {
       setLoading(false)
     }
@@ -195,7 +244,7 @@ export default function P5OutcomeIntelligence({
     setError('')
     setNotice('')
     try {
-      const res = await request(`/outcome-windows/${show(win.id)}/review`, {
+      const res = await request(`/outcome-windows/${String(win.id ?? '')}/review`, {
         method: 'POST',
         body: JSON.stringify({
           institution_id: institution,
@@ -203,11 +252,11 @@ export default function P5OutcomeIntelligence({
       })
       const runInfo = (res?.agent_run ?? {}) as Data
       setNotice(
-        `Outcome Review ${show(runInfo.status)} (deterministic metrics preserved; causal claims prohibited).`,
+        `Outcome Review ${humanizeCode(runInfo.status ?? 'queued')} — quantitative denominators remain deterministic and non-causal.`,
       )
       await loadAll()
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Unable to trigger outcome review.')
+      setError(e instanceof Error ? e.message : 'Unable to trigger Outcome Review.')
     } finally {
       setLoading(false)
     }
@@ -222,7 +271,7 @@ export default function P5OutcomeIntelligence({
       )
       setTrail(res)
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Unable to load lifecycle trail.')
+      setError(e instanceof Error ? e.message : 'Unable to load connected lifecycle trail.')
     } finally {
       setLoading(false)
     }
@@ -233,67 +282,90 @@ export default function P5OutcomeIntelligence({
   const unknownDeliveries = asArray(outcomes?.unknown_deliveries)
   const windows = asArray(outcomes?.observation_windows)
 
+  const completeLearners = asNum(outcomes?.complete_coverage_learners)
+  const attemptedContacts = asNum(outcomes?.attempted_contacts_count)
+  const confirmedContacts = asNum(outcomes?.confirmed_contacts_count)
+  const unknownCount = asNum(outcomes?.unknown_deliveries_count)
+  const responseCount = asNum(outcomes?.response_count)
+  const reengagedCount = asNum(outcomes?.observed_reengagements_count)
+  const inadequateCount = asNum(outcomes?.inadequate_coverage_count)
+
+  const stageBaselineMax = Math.max(1, completeLearners, attemptedContacts, confirmedContacts, responseCount, reengagedCount)
+
   return (
-    <div className="p5-outcomes">
-      <section className="p1-panel">
-        <div className="p1-heading">
-          <div>
-            <span className="p1-kicker">P5 · OUTCOME INTELLIGENCE &amp; CROSS-PROGRAM REPORTING</span>
-            <h2>Observed Outcomes &amp; Declared Denominators</h2>
-          </div>
-          <div className="p1-heading-actions">
-            <button className="p1-secondary" type="button" disabled={loading || !institution} onClick={() => void loadAll()}>
-              Refresh outcomes
-            </button>
-            <button className="p1-primary" type="button" disabled={loading || !institution} onClick={() => void handleExportCsv()}>
-              Export Scoped CSV
-            </button>
-          </div>
+    <div className="co-stack">
+      <div className="co-page-header">
+        <div>
+          <span className="co-page-eyebrow">OUTCOME INTELLIGENCE &amp; IMPACT MEASUREMENT</span>
+          <h1 className="co-page-title">Outcomes &amp; Impact</h1>
+          <p className="co-page-subtitle">
+            Track outreach reach, observed re-engagement, data coverage exclusions, and connected learner support journeys across programmes.
+          </p>
         </div>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button
+            className="co-btn-secondary"
+            type="button"
+            disabled={loading || !institution}
+            onClick={() => void loadAll()}
+          >
+            Refresh Outcomes
+          </button>
+          <button
+            className="co-btn-primary"
+            type="button"
+            disabled={loading || !institution}
+            onClick={() => void handleExportCsv()}
+          >
+            Export Scoped CSV
+          </button>
+        </div>
+      </div>
 
-        <p className="p1-muted">
-          {outcomes?.declared_denominator_rule
-            ? show(outcomes.declared_denominator_rule)
-            : 'Complete-coverage observations only; partial/incomplete/unknown coverage excluded.'}{' '}
-          <strong>Observational only — causal claims prohibited.</strong>
-        </p>
+      {error && <div className="co-banner co-banner-error" role="alert"><span>{error}</span></div>}
+      {notice && <div className="co-banner co-banner-notice" role="status"><span>{notice}</span></div>}
 
-        {error && <div className="p1-error" role="alert">{error}</div>}
-        {notice && <div className="p1-notice" role="status">{notice}</div>}
+      <div className="co-banner co-banner-info">
+        <span>
+          <strong>Declared Denominator &amp; Non-Causal Safeguard:</strong> Only complete activity-feed observations enter rate denominators. Partial, incomplete, and ambiguous delivery records are separated below. Observed figures never assert causal attribution.
+        </span>
+      </div>
 
-        <div className="p1-inline" style={{ marginBottom: 14 }}>
-          <label>
-            Filter action type
-            <input
-              value={actionFilter}
-              onChange={e => setActionFilter(e.target.value)}
-              placeholder="academic_follow_up"
-            />
+      {/* Filters Bar */}
+      <section className="co-card" style={{ padding: 16 }}>
+        <div className="co-action-strip" style={{ marginBottom: 0 }}>
+          <label className="co-field-inline" style={{ minWidth: 220 }}>
+            <span>Support Action Filter</span>
+            <select value={actionFilter} onChange={e => setActionFilter(e.target.value)}>
+              {ACTION_FILTER_OPTIONS.map(opt => (
+                <option key={opt.value || 'all'} value={opt.value}>{opt.label}</option>
+              ))}
+            </select>
           </label>
-          <label>
-            Observation window
-            <select
-              value={selectedWindowId}
-              onChange={e => setSelectedWindowId(e.target.value)}
-            >
-              <option value="">All windows</option>
+
+          <label className="co-field-inline" style={{ minWidth: 240, flex: '1 1 240px' }}>
+            <span>Observation Window</span>
+            <select value={selectedWindowId} onChange={e => setSelectedWindowId(e.target.value)}>
+              <option value="">All observation windows</option>
               {windows.map((w, idx) => (
                 <option key={idx} value={String(w.id ?? '')}>
-                  {show(w.title)} ({show(w.status)})
+                  {String(w.title ?? 'Window')} ({windowStatusBadge(w.status).label})
                 </option>
               ))}
             </select>
           </label>
-          <label className="p1-check">
+
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'var(--co-ink-secondary)', padding: '8px 4px' }}>
             <input
               type="checkbox"
               checked={includeInadequate}
               onChange={e => setIncludeInadequate(e.target.checked)}
             />
-            Show excluded inadequate-coverage rows in drill-down
+            Show excluded low-coverage rows in audit drill-down
           </label>
+
           <button
-            className="p1-secondary"
+            className="co-btn-secondary"
             type="button"
             disabled={loading}
             onClick={() => {
@@ -304,54 +376,204 @@ export default function P5OutcomeIntelligence({
               }
             }}
           >
-            Apply filter
+            Apply Filters
           </button>
         </div>
+      </section>
 
-        {outcomes && (
-          <div className="p1-metrics">
-            <div className="p1-metric">
-              <span>Complete-Coverage Learners</span>
-              <strong>{show(outcomes.complete_coverage_learners)}</strong>
+      {/* Top 4 Headline Metrics */}
+      <div className="co-kpi-grid">
+        <div className="co-kpi-card">
+          <span className="co-kpi-label">Verified-Coverage Learners</span>
+          <strong className="co-kpi-value">{outcomes ? completeLearners : '—'}</strong>
+          <span className="co-kpi-foot">Complete feed baseline denominator</span>
+        </div>
+        <div className="co-kpi-card">
+          <span className="co-kpi-label">Confirmed Outreach Contacts</span>
+          <strong className="co-kpi-value">{outcomes ? confirmedContacts : '—'}</strong>
+          <span className="co-kpi-foot">
+            {outcomes ? `Reach rate: ${formatPct(outcomes.reach_rate)} · ${attemptedContacts} attempted` : 'Delivered vs complete baseline'}
+          </span>
+        </div>
+        <div className="co-kpi-card">
+          <span className="co-kpi-label">Responses Recorded</span>
+          <strong className="co-kpi-value">{outcomes ? responseCount : '—'}</strong>
+          <span className="co-kpi-foot">Learner replies logged post-outreach</span>
+        </div>
+        <div className="co-kpi-card">
+          <span className="co-kpi-label">Observed Re-Engagements</span>
+          <strong className="co-kpi-value" style={reengagedCount > 0 ? { color: 'var(--co-ok-ink)' } : undefined}>
+            {outcomes ? reengagedCount : '—'}
+          </strong>
+          <span className="co-kpi-foot">
+            {outcomes ? `Observed rate: ${formatPct(outcomes.observed_reengagement_rate)} (non-causal)` : 'Qualifying post-support activity'}
+          </span>
+        </div>
+      </div>
+
+      {/* Non-Funnel Stage Comparison + Coverage Integrity Exclusions */}
+      <div className="co-sub-two">
+        <section className="co-card">
+          <div className="co-card-head">
+            <div>
+              <span className="co-page-eyebrow">INDEPENDENT STAGE METRICS (NON-FUNNEL)</span>
+              <h2>Declared Populations &amp; Support Reach</h2>
             </div>
-            <div className="p1-metric">
-              <span>Attempted Contacts</span>
-              <strong>{show(outcomes.attempted_contacts_count)}</strong>
+            <span className="co-pill co-pill-neutral">Denominator-Bound</span>
+          </div>
+          <p style={{ marginTop: 0, marginBottom: 14, fontSize: 12, color: 'var(--co-ink-muted)' }}>
+            Each bar shows its own verified population count rather than a cascading conversion funnel, preventing distorted progression assumptions when feed coverage varies.
+          </p>
+
+          <div className="co-bar-list">
+            {[
+              {
+                label: 'Verified-Coverage Baseline Learners',
+                value: completeLearners,
+                meta: 'Denominator population',
+                cls: 'co-bar-fill-slate',
+              },
+              {
+                label: 'Attempted Outreach Contacts',
+                value: attemptedContacts,
+                meta: 'Dispatched attempts in scope',
+                cls: 'co-bar-fill-teal',
+              },
+              {
+                label: 'Confirmed Contacts (Delivered)',
+                value: confirmedContacts,
+                meta: `Reach rate: ${formatPct(outcomes?.reach_rate)}`,
+                cls: 'co-bar-fill-teal',
+              },
+              {
+                label: 'Learner Responses Recorded',
+                value: responseCount,
+                meta: 'Replies recorded',
+                cls: 'co-bar-fill-amber',
+              },
+              {
+                label: 'Observed Re-Engagements',
+                value: reengagedCount,
+                meta: `Observed rate: ${formatPct(outcomes?.observed_reengagement_rate)}`,
+                cls: 'co-bar-fill-teal',
+              },
+            ].map(stage => {
+              const widthPct = stage.value > 0 ? Math.max(6, Math.round((stage.value / stageBaselineMax) * 100)) : 0
+              return (
+                <div key={stage.label} className="co-bar-item">
+                  <div className="co-bar-meta">
+                    <strong>{stage.label}</strong>
+                    <span>
+                      <strong>{stage.value}</strong> · {stage.meta}
+                    </span>
+                  </div>
+                  <div className="co-bar-track">
+                    <div className={stage.cls} style={{ width: `${widthPct}%` }} />
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </section>
+
+        <section className="co-card">
+          <div className="co-card-head">
+            <div>
+              <span className="co-page-eyebrow">DATA INTEGRITY &amp; HELD RECORDS</span>
+              <h2>Exclusions &amp; Pending Confirmations</h2>
             </div>
-            <div className="p1-metric">
-              <span>Confirmed Contacts (Delivered)</span>
-              <strong>{show(outcomes.confirmed_contacts_count)}</strong>
+            <span className={`co-pill ${(unknownCount + inadequateCount) > 0 ? 'co-pill-warn' : 'co-pill-ok'}`}>
+              {(unknownCount + inadequateCount) > 0 ? `${unknownCount + inadequateCount} Held Outside Rates` : 'Zero Exclusions'}
+            </span>
+          </div>
+
+          <div className="co-spotlight-grid">
+            <div className="co-spotlight-tile">
+              <span>Ambiguous Deliveries (Held)</span>
+              <strong style={unknownCount > 0 ? { color: 'var(--co-warn-ink)' } : undefined}>{unknownCount}</strong>
+              <span style={{ marginTop: 4 }}>Separated until provider confirmation completes</span>
             </div>
-            <div className="p1-metric">
-              <span>Unknown Deliveries (Held)</span>
-              <strong>{show(outcomes.unknown_deliveries_count)}</strong>
-            </div>
-            <div className="p1-metric">
-              <span>Responses Recorded</span>
-              <strong>{show(outcomes.response_count)}</strong>
-            </div>
-            <div className="p1-metric">
-              <span>Observed Re-Engagements</span>
-              <strong>{show(outcomes.observed_reengagements_count)}</strong>
-            </div>
-            <div className="p1-metric">
-              <span>Inadequate Coverage (Excluded)</span>
-              <strong>{show(outcomes.inadequate_coverage_count)}</strong>
+            <div className="co-spotlight-tile">
+              <span>Inadequate Feed Coverage (Excluded)</span>
+              <strong style={inadequateCount > 0 ? { color: 'var(--co-warn-ink)' } : undefined}>{inadequateCount}</strong>
+              <span style={{ marginTop: 4 }}>Partial/incomplete feeds kept outside denominators</span>
             </div>
           </div>
-        )}
 
-        <h3>Cross-Program Summary</h3>
+          {inadequateItems.length > 0 && (
+            <div className="p1-table-wrap" style={{ marginBottom: 12 }}>
+              <table>
+                <thead>
+                  <tr>
+                    <th>Observation</th>
+                    <th>Coverage</th>
+                    <th>Exclusion Reason</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {inadequateItems.slice(0, 10).map((item, idx) => (
+                    <tr key={idx}>
+                      <td className="co-handle">{shortHandle(item.observation_id, 'OBS')}</td>
+                      <td><span className="co-pill co-pill-warn">{humanizeCode(item.coverage_status)}</span></td>
+                      <td>{formatExclusionReason(item.coverage_status, item.exclusion_reason)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {unknownDeliveries.length > 0 && (
+            <div className="p1-table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Intervention</th>
+                    <th>Case</th>
+                    <th>Correlation</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {unknownDeliveries.slice(0, 10).map((item, idx) => (
+                    <tr key={idx}>
+                      <td className="co-handle">{shortHandle(item.intervention_id, 'INT')}</td>
+                      <td className="co-handle">{shortHandle(item.case_id, 'CASE')}</td>
+                      <td className="co-handle">{String(item.provider_correlation_id ?? '—')}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {inadequateItems.length === 0 && unknownDeliveries.length === 0 && (
+            <div className="co-empty-box">
+              No excluded low-coverage observations or held ambiguous deliveries recorded in this scope.
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Cross-Programme Comparison Table */}
+      <section className="co-card">
+        <div className="co-card-head">
+          <div>
+            <span className="co-page-eyebrow">CROSS-PROGRAMME BENCHMARK</span>
+            <h2>Programme Outcomes Summary ({crossProgram.length})</h2>
+          </div>
+          <span className="co-pill co-pill-neutral">Declared Coverage Denominators</span>
+        </div>
+
         <div className="p1-table-wrap">
           <table>
             <thead>
               <tr>
-                <th>Program</th>
-                <th>Complete Learners</th>
-                <th>Confirmed Contacts</th>
-                <th>Unknown Delivery</th>
+                <th>Programme</th>
+                <th>Baseline Learners</th>
+                <th>Confirmed Delivered</th>
+                <th>Held Unknown</th>
                 <th>Responses</th>
-                <th>Observed Re-Engagements</th>
+                <th>Observed Re-Engaged</th>
                 <th>Excluded Coverage</th>
                 <th>Reach Rate</th>
                 <th>Observed Rate</th>
@@ -361,227 +583,311 @@ export default function P5OutcomeIntelligence({
               {crossProgram.length ? (
                 crossProgram.map((row, idx) => (
                   <tr key={idx}>
-                    <td>{show(row.program_name)}</td>
-                    <td>{show(row.complete_coverage_learners)}</td>
-                    <td>{show(row.confirmed_contacts_count)}</td>
-                    <td>{show(row.unknown_deliveries_count)}</td>
-                    <td>{show(row.response_count)}</td>
-                    <td>{show(row.observed_reengagements_count)}</td>
-                    <td>{show(row.inadequate_coverage_count)}</td>
-                    <td>{show(row.reach_rate)}</td>
-                    <td>{show(row.observed_reengagement_rate)}</td>
+                    <td><strong>{String(row.program_name ?? '—')}</strong></td>
+                    <td>{String(row.complete_coverage_learners ?? 0)}</td>
+                    <td>{String(row.confirmed_contacts_count ?? 0)}</td>
+                    <td>{String(row.unknown_deliveries_count ?? 0)}</td>
+                    <td>{String(row.response_count ?? 0)}</td>
+                    <td>{String(row.observed_reengagements_count ?? 0)}</td>
+                    <td>{String(row.inadequate_coverage_count ?? 0)}</td>
+                    <td><span className="co-pill co-pill-info">{formatPct(row.reach_rate)}</span></td>
+                    <td><span className="co-pill co-pill-ok">{formatPct(row.observed_reengagement_rate)}</span></td>
                   </tr>
                 ))
               ) : (
-                <tr><td colSpan={9}>No cross-program outcomes available in current scope.</td></tr>
+                <tr>
+                  <td colSpan={9}>
+                    No cross-programme outcome observations recorded in this scope yet. Create or close an observation window below once support outreach has been delivered.
+                  </td>
+                </tr>
               )}
             </tbody>
           </table>
         </div>
-
-        {(inadequateItems.length > 0 || unknownDeliveries.length > 0) && (
-          <div className="p1-two" style={{ marginTop: 16 }}>
-            <article className="p3-card">
-              <h4>Excluded Inadequate-Coverage Bucket ({inadequateItems.length})</h4>
-              <p className="p1-muted">Excluded from complete-coverage denominators and rates.</p>
-              <div className="p1-table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Observation</th>
-                      <th>Coverage</th>
-                      <th>Reason</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {inadequateItems.slice(0, 15).map((item, idx) => (
-                      <tr key={idx}>
-                        <td>{show(item.observation_id)}</td>
-                        <td><span className="p3-badge warn">{show(item.coverage_status)}</span></td>
-                        <td>{show(item.exclusion_reason)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </article>
-
-            <article className="p3-card">
-              <h4>Unresolved Unknown Deliveries ({unknownDeliveries.length})</h4>
-              <p className="p1-muted">Held separately from confirmed and failed counts until reconciled.</p>
-              <div className="p1-table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Intervention</th>
-                      <th>Case</th>
-                      <th>Correlation</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {unknownDeliveries.slice(0, 15).map((item, idx) => (
-                      <tr key={idx}>
-                        <td>{show(item.intervention_id)}</td>
-                        <td>{show(item.case_id)}</td>
-                        <td>{show(item.provider_correlation_id)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </article>
-          </div>
-        )}
       </section>
 
-      <section className="p1-panel">
-        <span className="p1-kicker">OBSERVATION WINDOWS &amp; OUTCOME REVIEW</span>
-        <h2>Observation Windows &amp; Bounded AI Summary</h2>
+      {/* Observation Windows & Bounded Outcome Review */}
+      <section className="co-card">
+        <div className="co-card-head">
+          <div>
+            <span className="co-page-eyebrow">OBSERVATION WINDOWS &amp; EXECUTIVE BRIEFING</span>
+            <h2>Observation Windows &amp; Outcome Reviews ({windows.length})</h2>
+          </div>
+          <span className="co-pill co-pill-neutral">Automated Summary on Window Close</span>
+        </div>
 
-        <form className="p1-inline" onSubmit={e => void handleCreateWindow(e)}>
-          <label>
-            Window title
-            <input required value={windowTitle} onChange={e => setWindowTitle(e.target.value)} />
-          </label>
-          <label>
-            Start (ISO optional)
-            <input value={windowStart} onChange={e => setWindowStart(e.target.value)} placeholder="default: 14d ago" />
-          </label>
-          <label>
-            End (ISO optional)
-            <input value={windowEnd} onChange={e => setWindowEnd(e.target.value)} placeholder="default: now" />
-          </label>
-          <button className="p1-primary" disabled={loading || !program}>Create window</button>
+        <form onSubmit={e => void handleCreateWindow(e)}>
+          <div className="co-action-strip">
+            <label className="co-field-inline" style={{ flex: '1 1 250px' }}>
+              <span>Window Title</span>
+              <input
+                required
+                value={windowTitle}
+                onChange={e => setWindowTitle(e.target.value)}
+                placeholder="Post-Outreach Observation Window"
+              />
+            </label>
+            <label className="co-field-inline" style={{ minWidth: 185 }}>
+              <span>Start Date (optional)</span>
+              <input
+                type="date"
+                value={windowStart}
+                onChange={e => setWindowStart(e.target.value)}
+              />
+            </label>
+            <label className="co-field-inline" style={{ minWidth: 185 }}>
+              <span>End Date (optional)</span>
+              <input
+                type="date"
+                value={windowEnd}
+                onChange={e => setWindowEnd(e.target.value)}
+              />
+            </label>
+            <button className="co-btn-primary" type="submit" disabled={loading || !program}>
+              + Create Observation Window
+            </button>
+          </div>
         </form>
 
-        <div className="p1-table-wrap" style={{ marginTop: 12 }}>
+        <div className="p1-table-wrap">
           <table>
             <thead>
               <tr>
-                <th>Title</th>
+                <th>Observation Window</th>
                 <th>Status</th>
-                <th>Rev</th>
-                <th>Window</th>
-                <th>Actions</th>
+                <th>Revision</th>
+                <th>Date Range</th>
+                <th>Workflow Action</th>
               </tr>
             </thead>
             <tbody>
               {windows.length ? (
-                windows.map((w, idx) => (
-                  <tr key={idx}>
-                    <td>{show(w.title)}</td>
-                    <td><span className={`p3-badge ${w.status === 'reviewed' ? 'ok' : 'warn'}`}>{show(w.status)}</span></td>
-                    <td>{show(w.revision)}</td>
-                    <td>{show(w.window_start)} → {show(w.window_end)}</td>
-                    <td>
-                      <div className="p1-actions">
-                        {w.status === 'open' && (
-                          <button className="p1-secondary" type="button" disabled={loading} onClick={() => void handleCloseWindow(w)}>
-                            Close window
-                          </button>
-                        )}
-                        {(w.status === 'closed' || w.status === 'reviewed') && (
-                          <button className="p1-primary" type="button" disabled={loading} onClick={() => void handleTriggerReview(w)}>
-                            Trigger Outcome Review
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))
+                windows.map((w, idx) => {
+                  const st = windowStatusBadge(w.status)
+                  return (
+                    <tr key={idx}>
+                      <td><strong>{String(w.title ?? 'Observation Window')}</strong></td>
+                      <td><span className={`co-pill ${st.cls}`}>{st.label}</span></td>
+                      <td>Rev #{String(w.revision ?? 1)}</td>
+                      <td>{formatShortDate(w.window_start)} → {formatShortDate(w.window_end)}</td>
+                      <td>
+                        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                          {w.status === 'open' && (
+                            <button
+                              className="co-btn-secondary"
+                              type="button"
+                              disabled={loading}
+                              onClick={() => void handleCloseWindow(w)}
+                            >
+                              Close Window
+                            </button>
+                          )}
+                          {(w.status === 'closed' || w.status === 'reviewed') && (
+                            <button
+                              className="co-btn-primary"
+                              type="button"
+                              disabled={loading}
+                              onClick={() => void handleTriggerReview(w)}
+                            >
+                              Run Outcome Review
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })
               ) : (
-                <tr><td colSpan={5}>No observation windows created yet.</td></tr>
+                <tr>
+                  <td colSpan={5}>
+                    No observation windows created in this scope yet. Specify a post-outreach date range above to evaluate qualifying learner re-engagement.
+                  </td>
+                </tr>
               )}
             </tbody>
           </table>
         </div>
 
         {reviews.length > 0 && (
-          <div className="p3-grid" style={{ marginTop: 14 }}>
-            {reviews.map((rev, idx) => (
-              <article className="p3-card" key={idx}>
-                <div className="p1-heading">
-                  <h4>Outcome Review · {show(rev.id)}</h4>
-                  <span className={`p3-badge ${rev.status === 'validated' ? 'ok' : 'warn'}`}>{show(rev.status)}</span>
-                </div>
-                <p className="p1-muted">Window: {show(rev.window_id)} · rev {show(rev.window_revision)}</p>
-                {rev.explanation ? (
-                  <pre className="p1-json">{show(rev.explanation)}</pre>
-                ) : (
-                  <p className="p1-muted">AI disabled or in deterministic fallback — quantitative metrics preserved.</p>
-                )}
-              </article>
-            ))}
+          <div className="co-stack" style={{ marginTop: 16 }}>
+            {reviews.map((rev, idx) => {
+              const parsed = reviewSummaryContent(rev.explanation)
+              return (
+                <article className="co-attention-card" key={idx}>
+                  <div className="co-card-head" style={{ marginBottom: 8 }}>
+                    <div>
+                      <span className="co-page-eyebrow">BOUNDED OUTCOME SUMMARY · WINDOW REV #{String(rev.window_revision ?? 1)}</span>
+                      <h4>Review {shortHandle(rev.id, 'REV')}</h4>
+                    </div>
+                    <span className={`co-pill ${rev.status === 'validated' || rev.status === 'completed' ? 'co-pill-ok' : 'co-pill-warn'}`}>
+                      {humanizeCode(rev.status)}
+                    </span>
+                  </div>
+                  {parsed.summary ? (
+                    <>
+                      <p style={{ margin: '0 0 8px', fontSize: 13, color: 'var(--co-ink)' }}>{parsed.summary}</p>
+                      {parsed.reasons.length > 0 && (
+                        <ul style={{ margin: '0 0 8px', paddingLeft: 18, fontSize: 12, color: 'var(--co-ink-secondary)' }}>
+                          {parsed.reasons.map((r, rIdx) => (
+                            <li key={rIdx}>{r}</li>
+                          ))}
+                        </ul>
+                      )}
+                      {parsed.note && (
+                        <p style={{ margin: 0, fontSize: 11, color: 'var(--co-ink-muted)' }}>{parsed.note}</p>
+                      )}
+                    </>
+                  ) : (
+                    <p style={{ margin: 0, fontSize: 12, color: 'var(--co-ink-muted)' }}>
+                      Quantitative metrics preserved deterministically (AI narrative fallback active; causal claims omitted).
+                    </p>
+                  )}
+                </article>
+              )
+            })}
           </div>
         )}
       </section>
 
-      <section className="p1-panel">
-        <span className="p1-kicker">EVIDENCE DRILL-DOWN &amp; CONNECTED TRAIL</span>
-        <h2>Observation Drill-Down ({drilldown.length})</h2>
+      {/* Drill-Down & Interactive 6-Stage Connected Support Trail */}
+      <section className="co-card">
+        <div className="co-card-head">
+          <div>
+            <span className="co-page-eyebrow">END-TO-END TRACEABILITY</span>
+            <h2>Observation Drill-Down &amp; Connected Lifecycle Trail ({drilldown.length})</h2>
+          </div>
+          <span className="co-pill co-pill-neutral">Finding → Support → Outcome</span>
+        </div>
+
         <div className="p1-table-wrap">
           <table>
             <thead>
               <tr>
-                <th>Program / Cohort</th>
+                <th>Programme / Cohort</th>
                 <th>Intervention</th>
-                <th>Delivery</th>
-                <th>Coverage</th>
-                <th>Denominator</th>
-                <th>Re-engaged</th>
-                <th>Trail</th>
+                <th>Delivery Status</th>
+                <th>Coverage Feed</th>
+                <th>Rate Denominator</th>
+                <th>Observed Re-Engagement</th>
+                <th>Connected Story</th>
               </tr>
             </thead>
             <tbody>
               {drilldown.length ? (
                 drilldown.slice(0, 40).map((row, idx) => (
                   <tr key={idx}>
-                    <td>{show(row.program_name)} · {show(row.cohort_name)}</td>
-                    <td>{show(row.intervention_type)}</td>
-                    <td>{show(row.delivery_status)}</td>
                     <td>
-                      <span className={`p3-badge ${row.included_in_complete_denominator ? 'ok' : 'warn'}`}>
-                        {show(row.coverage_status)}
+                      <strong>{String(row.program_name ?? '—')}</strong>
+                      <div style={{ fontSize: 11, color: 'var(--co-ink-muted)' }}>{String(row.cohort_name ?? '—')}</div>
+                    </td>
+                    <td>{humanizeCode(row.intervention_type)}</td>
+                    <td><span className="co-pill co-pill-neutral">{humanizeCode(row.delivery_status)}</span></td>
+                    <td>
+                      <span className={`co-pill ${row.included_in_complete_denominator ? 'co-pill-ok' : 'co-pill-warn'}`}>
+                        {row.coverage_status === 'complete' ? 'Verified Coverage' : humanizeCode(row.coverage_status)}
                       </span>
                     </td>
                     <td>{row.included_in_complete_denominator ? 'Included' : 'Excluded'}</td>
-                    <td>{show(row.observed_reengagement)}</td>
+                    <td>
+                      <span className={`co-pill ${row.observed_reengagement ? 'co-pill-ok' : 'co-pill-neutral'}`}>
+                        {row.observed_reengagement ? 'Re-Engaged' : 'Not Observed'}
+                      </span>
+                    </td>
                     <td>
                       <button
-                        className="p1-secondary"
+                        className="co-btn-secondary"
                         type="button"
                         disabled={loading || !row.enrollment_id}
                         onClick={() => void loadTrail(String(row.enrollment_id))}
                       >
-                        Inspect trail
+                        Inspect Lifecycle →
                       </button>
                     </td>
                   </tr>
                 ))
               ) : (
-                <tr><td colSpan={7}>No outcome observations found in current scope.</td></tr>
+                <tr>
+                  <td colSpan={7}>No outcome observations recorded in current scope yet.</td>
+                </tr>
               )}
             </tbody>
           </table>
         </div>
 
         {trail && (
-          <div className="p3-card" style={{ marginTop: 14 }}>
-            <div className="p1-heading">
+          <div className="co-attention-card" style={{ marginTop: 16 }}>
+            <div className="co-card-head">
               <div>
-                <span className="p1-kicker">CONNECTED END-TO-END AUDIT TRAIL</span>
-                <h3>Enrollment {show((trail.enrollment as Data | undefined)?.id)}</h3>
+                <span className="co-page-eyebrow">CONNECTED SUPPORT LIFECYCLE</span>
+                <h3>Enrolment {shortHandle((trail.enrollment as Data | undefined)?.id, 'ENR')}</h3>
               </div>
-              <button className="p1-secondary" type="button" onClick={() => setTrail(null)}>
-                Close trail
+              <button className="co-btn-secondary" type="button" onClick={() => setTrail(null)}>
+                Close Trail
               </button>
             </div>
-            <p className="p1-muted">
-              Findings: {asArray(trail.findings).length} · Approvals: {asArray(trail.approvals).length} ·
-              Commands: {asArray(trail.commands).length} · Interventions: {asArray(trail.interventions).length} ·
-              Observations: {asArray(trail.outcome_observations).length} · Learning Activity Revisions: {asArray(trail.learning_activity).length}
-            </p>
-            <pre className="p1-json">{JSON.stringify(trail, null, 2)}</pre>
+
+            <div className="co-kpi-grid" style={{ marginBottom: 12 }}>
+              <div className="co-mini-stat">
+                <span>1. Early Alerts</span>
+                <strong>{asArray(trail.findings).length}</strong>
+              </div>
+              <div className="co-mini-stat">
+                <span>2. Approvals</span>
+                <strong>{asArray(trail.approvals).length}</strong>
+              </div>
+              <div className="co-mini-stat">
+                <span>3. Commands</span>
+                <strong>{asArray(trail.commands).length}</strong>
+              </div>
+              <div className="co-mini-stat">
+                <span>4. Interventions</span>
+                <strong>{asArray(trail.interventions).length}</strong>
+              </div>
+              <div className="co-mini-stat">
+                <span>5. Observations</span>
+                <strong>{asArray(trail.outcome_observations).length}</strong>
+              </div>
+              <div className="co-mini-stat">
+                <span>6. Activity Events</span>
+                <strong>{asArray(trail.learning_activity).length}</strong>
+              </div>
+            </div>
+
+            <ul className="co-timeline-list">
+              {asArray(trail.approvals).map((app, i) => (
+                <li className="co-timeline-item" key={`app-${i}`}>
+                  <time>{formatDateTime(app.approved_at)}</time>
+                  <strong>Human Approval · Proposal Rev #{String(app.proposal_revision ?? 1)}</strong>
+                  <span>Proposal {shortHandle(app.proposal_id, 'PROP')} approved prior to execution</span>
+                </li>
+              ))}
+              {asArray(trail.interventions).map((iv, i) => (
+                <li className="co-timeline-item" key={`iv-${i}`}>
+                  <time>{formatDateTime(iv.delivered_at ?? iv.created_at)}</time>
+                  <strong>Outreach {humanizeCode(iv.intervention_type)}</strong>
+                  <span>Consent: {humanizeCode(iv.consent_status)} · Delivery: {humanizeCode(iv.delivery_status)}</span>
+                </li>
+              ))}
+              {asArray(trail.outcome_observations).map((obs, i) => (
+                <li className="co-timeline-item" key={`obs-${i}`}>
+                  <time>{formatDateTime(obs.observed_at)}</time>
+                  <strong>Outcome Observation ({obs.coverage_status === 'complete' ? 'Verified Coverage' : humanizeCode(obs.coverage_status)})</strong>
+                  <span>
+                    Qualifying events: {String(obs.qualifying_event_count ?? 0)} / {String(obs.eligible_event_count ?? 0)} ·{' '}
+                    Re-engaged: {obs.observed_reengagement ? 'Yes' : 'No'}
+                  </span>
+                </li>
+              ))}
+              {asArray(trail.learning_activity).slice(0, 6).map((act, i) => (
+                <li className="co-timeline-item" key={`act-${i}`}>
+                  <time>{formatDateTime(act.occurred_at)}</time>
+                  <strong>{humanizeCode(act.kind)} · Rev #{String(act.revision ?? 1)}</strong>
+                  <span>
+                    Attendance: {act.attendance_rate !== null && act.attendance_rate !== undefined ? `${act.attendance_rate}%` : '—'} · Missed submissions: {String(act.missed_submissions ?? 0)}
+                  </span>
+                </li>
+              ))}
+            </ul>
           </div>
         )}
       </section>

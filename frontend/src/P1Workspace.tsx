@@ -1,38 +1,33 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { getFreshAccessToken, initializeKeycloak, keycloak, logoutKeycloak } from './keycloak'
 import './P1Workspace.css'
+import './enterprise.css'
+import {
+  ADMIN_SUBTABS,
+  type AdminSubTab,
+  detectDefaultPersona,
+  type EnterpriseTab,
+  formatDateTime,
+  getDisplayIdentity,
+  humanizeCode,
+  PERSONA_CONFIG,
+  type PersonaRole,
+  type ScopeInstitution,
+  shortHandle,
+} from './ui/enterpriseModel'
+import { EnterpriseTopShell } from './ui/enterpriseShell'
+import BatchAlertsWorkspace from './ui/BatchAlertsWorkspace'
+import CounsellorCaseWorkspace from './ui/CounsellorCaseWorkspace'
+import ExecutiveOverview from './ui/ExecutiveOverview'
+import LearnerDirectoryAndProfile from './ui/LearnerDirectoryAndProfile'
 import P2Monitoring from './P2Monitoring'
 import P3AdminConfiguration from './P3AdminConfiguration'
 import P4TeamCapacity from './P4TeamCapacity'
 import P5GovernanceAndReadiness from './P5GovernanceAndReadiness'
 import P5OutcomeIntelligence from './P5OutcomeIntelligence'
 
-type Tab =
-  | 'operations'
-  | 'learners'
-  | 'findings'
-  | 'cases'
-  | 'capacity'
-  | 'outcomes'
-  | 'agent_runs'
-  | 'monitoring'
-  | 'admin'
+type Tab = EnterpriseTab
 type Data = Record<string, unknown>
-type ScopeCohort = { id: string; name: string; academic_year: string }
-type ScopeProgram = { id: string; name: string; cohorts: ScopeCohort[] }
-type ScopeInstitution = { id: string; name: string; programs: ScopeProgram[] }
-
-const tabs: { id: Tab; label: string }[] = [
-  { id: 'operations', label: 'Operations' },
-  { id: 'learners', label: 'Learners' },
-  { id: 'findings', label: 'Findings' },
-  { id: 'cases', label: 'Cases' },
-  { id: 'capacity', label: 'Team Capacity' },
-  { id: 'outcomes', label: 'Outcomes' },
-  { id: 'agent_runs', label: 'Agent Runs & Traces' },
-  { id: 'monitoring', label: 'P2 Monitoring' },
-  { id: 'admin', label: 'Admin · AI & Integrations' },
-]
 
 function show(value: unknown): string {
   if (value === null || value === undefined || value === '') return '—'
@@ -43,106 +38,7 @@ function asArray(value: unknown): Data[] {
   return Array.isArray(value) ? (value as Data[]) : []
 }
 
-function BriefDisplay({ brief }: { brief: Data }) {
-  const content = (brief.brief_content ?? {}) as Data
-  const providerExplanation = (content.provider_explanation ?? null) as Data | null
-  const evidenceRefs = asArray(brief.evidence_refs)
-  const history = asArray(content.case_history)
-  const learningEvidence = asArray(content.learning_evidence)
-  const gaps = Array.isArray(content.evidence_gaps) ? (content.evidence_gaps as string[]) : []
-  const limitations = Array.isArray(content.limitations) ? (content.limitations as string[]) : []
-
-  return (
-    <div className="p3-card">
-      <div className="p1-heading">
-        <div>
-          <span className="p1-kicker">CASE BRIEF · REVISION {show(brief.case_revision)}</span>
-          <h3>Brief {show(brief.id)}</h3>
-        </div>
-        <span className={`p3-badge ${brief.provider_executed ? 'ok' : 'warn'}`}>
-          {show(brief.generation_mode)} · provider_executed={show(brief.provider_executed)}
-        </span>
-      </div>
-
-      {providerExplanation && (
-        <div>
-          <h4>AI explanation summary (non-authoritative)</h4>
-          <p>{show(providerExplanation.summary)}</p>
-          {Array.isArray(providerExplanation.reasons) && providerExplanation.reasons.length > 0 && (
-            <ul className="p3-list">
-              {(providerExplanation.reasons as string[]).map((item, idx) => (
-                <li key={idx}>{item}</li>
-              ))}
-            </ul>
-          )}
-          <p className="p1-muted">{show(providerExplanation.confidence_note)}</p>
-        </div>
-      )}
-
-      {history.length > 0 && (
-        <div>
-          <h4>Case timeline ({history.length})</h4>
-          <ul className="p3-list">
-            {history.map((ev, idx) => (
-              <li key={idx}>
-                rev {show(ev.revision)} · {show(ev.event_type)} ({show(ev.from_status)} → {show(ev.to_status)})
-                {ev.reason ? ` — ${show(ev.reason)}` : ''}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {learningEvidence.length > 0 && (
-        <div>
-          <h4>Material learning evidence ({learningEvidence.length})</h4>
-          <ul className="p3-list">
-            {learningEvidence.map((item, idx) => (
-              <li key={idx}>
-                {show(item.kind)} rev {show(item.revision)} · attendance={show(item.attendance_rate)} · missed={show(item.missed_submissions)}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {evidenceRefs.length > 0 && (
-        <div>
-          <h4>Verified evidence citations ({evidenceRefs.length})</h4>
-          <div className="p1-table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Source type</th>
-                  <th>Source ID</th>
-                  <th>Revision</th>
-                </tr>
-              </thead>
-              <tbody>
-                {evidenceRefs.map((ref, idx) => (
-                  <tr key={idx}>
-                    <td>{show(ref.source_type)}</td>
-                    <td>{show(ref.source_id)}</td>
-                    <td>{show(ref.revision)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {gaps.length > 0 && (
-        <p className="p1-muted"><strong>Evidence gaps:</strong> {gaps.join(' ')}</p>
-      )}
-      {limitations.length > 0 && (
-        <p className="p1-muted"><strong>Limitations:</strong> {limitations.join(' ')}</p>
-      )}
-    </div>
-  )
-}
-
-export default function P1Workspace({ onBack }: { onBack: () => void }) {
+export default function P1Workspace() {
   const [authenticated, setAuthenticated] = useState(Boolean(keycloak.authenticated))
   const [authInitializing, setAuthInitializing] = useState(true)
 
@@ -150,29 +46,28 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
   const [program, setProgram] = useState('')
   const [cohort, setCohort] = useState('')
   const [availableInstitutions, setAvailableInstitutions] = useState<ScopeInstitution[]>([])
+  const [persona, setPersona] = useState<PersonaRole>('manager')
   const [tab, setTab] = useState<Tab>('operations')
+  const [adminSubTab, setAdminSubTab] = useState<AdminSubTab>('sources')
+  const [lastSyncedLabel, setLastSyncedLabel] = useState('')
   const [data, setData] = useState<unknown>(null)
   const [opsFindings, setOpsFindings] = useState<Data[]>([])
+  const [opsCapacity, setOpsCapacity] = useState<Data | null>(null)
+  const [opsOutcomes, setOpsOutcomes] = useState<Data | null>(null)
+  const [opsFeedHealth, setOpsFeedHealth] = useState<Data | null>(null)
+  const [findingMembersDetail, setFindingMembersDetail] = useState<Data | null>(null)
+  const [directoryLearners, setDirectoryLearners] = useState<Data[]>([])
+  const [directoryCases, setDirectoryCases] = useState<Data[]>([])
+  const [selectedLearnerId, setSelectedLearnerId] = useState('')
+  const [learnerProfileDetail, setLearnerProfileDetail] = useState<Data | null>(null)
+  const [learnerProfileConsents, setLearnerProfileConsents] = useState<Data[]>([])
   const [selectedCaseDetail, setSelectedCaseDetail] = useState<Data | null>(null)
   const [selectedRunDetail, setSelectedRunDetail] = useState<Data | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [enrollment, setEnrollment] = useState('')
-  const [concern, setConcern] = useState('')
-  const [caseId, setCaseId] = useState('')
-  const [revision, setRevision] = useState('1')
-  const [action, setAction] = useState('start')
-  const [reason, setReason] = useState('')
   const [findingId, setFindingId] = useState('')
   const [findingRevision, setFindingRevision] = useState('1')
-  const [briefRunId, setBriefRunId] = useState('')
-  const [briefId, setBriefId] = useState('')
-  const [caseBrief, setCaseBrief] = useState<Data | null>(null)
-  const [consentChannel, setConsentChannel] = useState('synthetic_outreach')
-  const [consentStatusInput, setConsentStatusInput] = useState('granted')
-  const [consentDestination, setConsentDestination] = useState('')
-  const [playbookKeyInput, setPlaybookKeyInput] = useState('missed_milestone_check_in')
   const [casePlanDraft, setCasePlanDraft] = useState<Data | null>(null)
   const [capacityFindingId, setCapacityFindingId] = useState('')
   const [capacityFindingRev, setCapacityFindingRev] = useState('1')
@@ -190,6 +85,46 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
     }
     return body
   }, [])
+
+  const fetchMergedCapacity = useCallback(
+    async (instId: string, progId: string, cohId: string, instList: ScopeInstitution[]) => {
+      const targetProgs = progId.trim()
+        ? [progId.trim()]
+        : (instList.find(i => i.id === instId)?.programs.map(p => p.id) ?? [])
+      if (!targetProgs.length) return null
+      const results = await Promise.allSettled(
+        targetProgs.map(pid => {
+          const qp = new URLSearchParams({ institution_id: instId, program_id: pid })
+          if (cohId.trim()) qp.set('cohort_id', cohId.trim())
+          return request(`/team-capacity?${qp}`)
+        }),
+      )
+      const mergedTeams: Data[] = []
+      const seenTeamIds = new Set<string>()
+      let openTotal = 0
+      let overdueTotal = 0
+      results.forEach(res => {
+        if (res.status === 'fulfilled' && res.value) {
+          openTotal += Number(res.value.open_cases_total ?? 0)
+          overdueTotal += Number(res.value.overdue_follow_ups_total ?? 0)
+          asArray(res.value.teams).forEach(t => {
+            const tid = String(t.team_id ?? '')
+            if (tid && !seenTeamIds.has(tid)) {
+              seenTeamIds.add(tid)
+              mergedTeams.push(t)
+            }
+          })
+        }
+      })
+      if (results.length === 1 && results[0].status === 'fulfilled' && results[0].value) {
+        return results[0].value
+      }
+      return mergedTeams.length
+        ? { teams: mergedTeams, open_cases_total: openTotal, overdue_follow_ups_total: overdueTotal }
+        : null
+    },
+    [request],
+  )
 
   useEffect(() => {
     let active = true
@@ -212,6 +147,11 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
 
             setAvailableInstitutions(available)
 
+            const defaultPersona = detectDefaultPersona(keycloak.tokenParsed as Record<string, unknown> | undefined)
+            setPersona(defaultPersona)
+            const initialTab = PERSONA_CONFIG[defaultPersona].landingTab
+            setTab(initialTab)
+
             const onlyInstitution = available.length === 1 ? available[0] : undefined
             const onlyProgram = onlyInstitution?.programs.length === 1
               ? onlyInstitution.programs[0]
@@ -220,12 +160,91 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
               ? onlyProgram.cohorts[0]
               : undefined
 
-            setInstitution(onlyInstitution?.id ?? '')
-            setProgram(onlyProgram?.id ?? '')
-            setCohort(onlyCohort?.id ?? '')
+            const initInst = onlyInstitution?.id ?? available[0]?.id ?? ''
+            const initProg = onlyProgram?.id ?? ''
+            const initCohort = onlyCohort?.id ?? ''
+            setInstitution(initInst)
+            setProgram(initProg)
+            setCohort(initCohort)
 
             if (!available.length) {
               setError('Your account has no active institution access grant.')
+            } else if (initInst) {
+              const p = new URLSearchParams({ institution_id: initInst })
+              if (initProg) p.set('program_id', initProg)
+              if (initCohort) p.set('cohort_id', initCohort)
+              try {
+                if (initialTab === 'operations') {
+                  const [summaryRes, findingsRes, capRes, outRes, healthRes] = await Promise.allSettled([
+                    request(`/operations/summary?${p}`),
+                    request(`/operations/findings?${p}`),
+                    initProg ? request(`/team-capacity?${p}`) : Promise.resolve(null),
+                    request(`/outcomes?${p}`),
+                    initProg && initCohort ? request(`/connector-monitoring/health?${p}`) : Promise.resolve(null),
+                  ])
+                  if (active) {
+                    if (summaryRes.status === 'fulfilled') setData(summaryRes.value)
+                    if (findingsRes.status === 'fulfilled') setOpsFindings(asArray(findingsRes.value?.items))
+                    setOpsCapacity(capRes.status === 'fulfilled' ? capRes.value : null)
+                    setOpsOutcomes(outRes.status === 'fulfilled' ? outRes.value : null)
+                    setOpsFeedHealth(healthRes.status === 'fulfilled' ? healthRes.value : null)
+                  }
+                } else if (initialTab === 'findings') {
+                  const [fOps, fList] = await Promise.all([
+                    request(`/operations/findings?${p}`),
+                    request(`/findings?${p}`),
+                  ])
+                  const items = asArray(fOps?.items)
+                  if (active) {
+                    setOpsFindings(items)
+                    setData(fList)
+                    const first = items[0]
+                    const firstId = typeof first?.finding_id === 'string' ? first.finding_id : ''
+                    const firstRev = typeof first?.revision === 'number' ? String(first.revision) : '1'
+                    if (firstId) {
+                      setFindingId(firstId)
+                      setFindingRevision(firstRev)
+                      const mRes = await request(
+                        `/findings/${encodeURIComponent(firstId)}/members?institution_id=${encodeURIComponent(initInst)}&revision=${firstRev}`,
+                      )
+                      if (active) setFindingMembersDetail(mRes)
+                    }
+                  }
+                } else if (initialTab === 'learners') {
+                  const [lRes, cRes] = await Promise.allSettled([
+                    request(`/learners?${p}`),
+                    request(`/cases?${p}`),
+                  ])
+                  if (active) {
+                    if (lRes.status === 'fulfilled') setDirectoryLearners(asArray(lRes.value?.items))
+                    if (cRes.status === 'fulfilled') setDirectoryCases(asArray(cRes.value?.items))
+                  }
+                } else if (initialTab === 'cases') {
+                  const [cRes, lRes, capVal] = await Promise.allSettled([
+                    request(`/cases?${p}`),
+                    request(`/learners?${p}`),
+                    fetchMergedCapacity(initInst, initProg, initCohort, available),
+                  ])
+                  if (active) {
+                    const cItems = cRes.status === 'fulfilled' ? asArray(cRes.value?.items) : []
+                    setDirectoryCases(cItems)
+                    if (lRes.status === 'fulfilled') setDirectoryLearners(asArray(lRes.value?.items))
+                    if (capVal.status === 'fulfilled' && capVal.value) setOpsCapacity(capVal.value)
+                    const firstOpen = cItems.find(c => String(c.status ?? '') !== 'resolved') ?? cItems[0]
+                    if (firstOpen?.id) {
+                      const d = await request(
+                        `/cases/${encodeURIComponent(String(firstOpen.id))}?institution_id=${encodeURIComponent(initInst)}`,
+                      )
+                      if (active) setSelectedCaseDetail(d)
+                    }
+                  }
+                }
+                if (active) {
+                  setLastSyncedLabel(new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))
+                }
+              } catch {
+                // Non-fatal initial load notice handled cleanly inside active workspace
+              }
             }
           } catch (e) {
             if (active) {
@@ -242,7 +261,7 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
       })
 
     return () => { active = false }
-  }, [request])
+  }, [request, fetchMergedCapacity])
 
   function filters(includeProgram = true) {
     const params = new URLSearchParams({ institution_id: institution.trim() })
@@ -251,7 +270,7 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
     return `?${params}`
   }
 
-  async function refresh(selectedTab: Tab = tab) {
+  async function refresh(selectedTab: Tab = tab, nextAdminSubTab: AdminSubTab = adminSubTab) {
     if (!authenticated || !institution.trim()) {
       setError('Sign in and select an authorized institution.')
       return
@@ -261,36 +280,105 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
     setNotice('')
     setSelectedRunDetail(null)
     try {
-      if (
-        selectedTab === 'monitoring' ||
-        selectedTab === 'admin' ||
-        selectedTab === 'capacity' ||
-        selectedTab === 'outcomes'
-      ) {
+      if (selectedTab === 'capacity' || selectedTab === 'outcomes') {
         setData(null)
         return
       }
-      if (selectedTab === 'operations') {
-        const [summary, findingsResult] = await Promise.all([
-          request(`/operations/summary${filters()}`),
-          request(`/operations/findings${filters()}`),
-        ])
-        setData(summary)
-        setOpsFindings(asArray(findingsResult?.items))
+      if (selectedTab === 'admin') {
+        if (nextAdminSubTab === 'ai') {
+          setData(await request(`/agent-runs${filters()}`))
+          setLastSyncedLabel(new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))
+        } else {
+          setData(null)
+        }
         return
       }
-      const paths: Record<Tab, string> = {
-        operations: `/operations/summary${filters()}`,
-        learners: `/learners${filters()}`,
-        findings: `/findings${filters()}`,
-        cases: `/cases${filters()}`,
-        capacity: '',
-        outcomes: `/outcomes${filters()}`,
-        agent_runs: `/agent-runs${filters()}`,
-        monitoring: '',
-        admin: '',
+      if (selectedTab === 'cases') {
+        const [cRes, lRes, capVal] = await Promise.allSettled([
+          request(`/cases${filters()}`),
+          request(`/learners${filters()}`),
+          fetchMergedCapacity(institution.trim(), program, cohort, availableInstitutions),
+        ])
+        if (cRes.status === 'rejected') throw cRes.reason
+        const cItems = asArray(cRes.value?.items)
+        setDirectoryCases(cItems)
+        setData(cRes.value)
+        if (lRes.status === 'fulfilled') setDirectoryLearners(asArray(lRes.value?.items))
+        if (capVal.status === 'fulfilled' && capVal.value) setOpsCapacity(capVal.value)
+        const currentCaseId = String(((selectedCaseDetail?.case as Data | undefined)?.id) ?? '')
+        const target =
+          cItems.find(c => String(c.id ?? '') === currentCaseId) ??
+          cItems.find(c => String(c.status ?? '') !== 'resolved') ??
+          cItems[0]
+        if (target?.id) {
+          const d = await request(
+            `/cases/${encodeURIComponent(String(target.id))}?institution_id=${encodeURIComponent(institution.trim())}`,
+          )
+          setSelectedCaseDetail(d)
+        } else {
+          setSelectedCaseDetail(null)
+        }
+        setLastSyncedLabel(new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))
+        return
       }
-      setData(await request(paths[selectedTab]))
+      if (selectedTab === 'operations') {
+        const [summaryRes, findingsRes, capRes, outRes, healthRes] = await Promise.allSettled([
+          request(`/operations/summary${filters()}`),
+          request(`/operations/findings${filters()}`),
+          program.trim() ? request(`/team-capacity${filters()}`) : Promise.resolve(null),
+          request(`/outcomes${filters()}`),
+          program.trim() && cohort.trim() ? request(`/connector-monitoring/health${filters()}`) : Promise.resolve(null),
+        ])
+        if (summaryRes.status === 'rejected') throw summaryRes.reason
+        setData(summaryRes.value)
+        setOpsFindings(findingsRes.status === 'fulfilled' ? asArray(findingsRes.value?.items) : [])
+        setOpsCapacity(capRes.status === 'fulfilled' ? capRes.value : null)
+        setOpsOutcomes(outRes.status === 'fulfilled' ? outRes.value : null)
+        setOpsFeedHealth(healthRes.status === 'fulfilled' ? healthRes.value : null)
+        setLastSyncedLabel(new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))
+        return
+      }
+      if (selectedTab === 'findings') {
+        const [fOps, fList] = await Promise.all([
+          request(`/operations/findings${filters()}`),
+          request(`/findings${filters()}`),
+        ])
+        const nextOps = asArray(fOps?.items)
+        setOpsFindings(nextOps)
+        setData(fList)
+        const target =
+          nextOps.find(f => String(f.finding_id ?? '') === findingId) ??
+          nextOps[0]
+        const targetId = typeof target?.finding_id === 'string' ? target.finding_id : ''
+        const targetRev = typeof target?.revision === 'number' ? String(target.revision) : '1'
+        if (targetId) {
+          setFindingId(targetId)
+          setFindingRevision(targetRev)
+          const memRes = await request(
+            `/findings/${encodeURIComponent(targetId)}/members?institution_id=${encodeURIComponent(institution.trim())}&revision=${targetRev}`,
+          )
+          setFindingMembersDetail(memRes)
+        } else {
+          setFindingMembersDetail(null)
+        }
+        setLastSyncedLabel(new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))
+        return
+      }
+      if (selectedTab === 'learners') {
+        const [lRes, cRes] = await Promise.allSettled([
+          request(`/learners${filters()}`),
+          request(`/cases${filters()}`),
+        ])
+        if (lRes.status === 'rejected') throw lRes.reason
+        setDirectoryLearners(asArray(lRes.value?.items))
+        setDirectoryCases(cRes.status === 'fulfilled' ? asArray(cRes.value?.items) : [])
+        setData(lRes.value)
+        setLastSyncedLabel(new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))
+        return
+      }
+      const res = await request(`/operations/summary${filters()}`)
+      setData(res)
+      setLastSyncedLabel(new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))
     } catch (e) {
       setData(null)
       setError(e instanceof Error ? e.message : 'Request failed.')
@@ -342,8 +430,27 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
     }
   }
 
-  async function createCase(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault()
+  async function reloadCasesQueue(targetCaseId?: string) {
+    const cRes = await request(`/cases${filters()}`)
+    const cItems = asArray(cRes?.items)
+    setDirectoryCases(cItems)
+    const idToInspect =
+      targetCaseId ??
+      String(((selectedCaseDetail?.case as Data | undefined)?.id) ?? '')
+    const resolvedTarget =
+      cItems.find(c => String(c.id ?? '') === idToInspect) ??
+      cItems.find(c => String(c.status ?? '') !== 'resolved') ??
+      cItems[0]
+    if (resolvedTarget?.id) {
+      const detail = await request(
+        `/cases/${encodeURIComponent(String(resolvedTarget.id))}?institution_id=${encodeURIComponent(institution.trim())}`,
+      )
+      setSelectedCaseDetail(detail)
+    }
+    setLastSyncedLabel(new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))
+  }
+
+  async function handleCreateCase(enrollmentId: string, concernText: string) {
     setLoading(true)
     setError('')
     setNotice('')
@@ -354,40 +461,89 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
         body: JSON.stringify({
           institution_id: institution.trim(),
           program_id: program.trim(),
-          enrollment_id: enrollment.trim(),
-          concern: concern.trim(),
+          enrollment_id: enrollmentId.trim(),
+          concern: concernText.trim(),
         }),
       })
-      setData(result)
-      setNotice('Case creation request completed.')
+      await reloadCasesQueue(typeof result?.id === 'string' ? result.id : undefined)
+      setNotice('Support case opened and loaded in workspace.')
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Case creation failed.')
+      setError(e instanceof Error ? e.message : 'Unable to open support case.')
     } finally {
       setLoading(false)
     }
   }
 
-  async function submitAction(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault()
+  async function handleCaseAction(payload: {
+    caseId: string
+    programId: string
+    expectedRevision: number
+    action: string
+    team_id?: string
+    assignee_id?: string
+    reason?: string
+    disposition?: string
+    follow_up_title?: string
+    follow_up_due_at?: string
+  }) {
     setLoading(true)
     setError('')
     setNotice('')
     try {
-      const result = await request(`/cases/${encodeURIComponent(caseId.trim())}/actions`, {
+      await request(`/cases/${encodeURIComponent(payload.caseId.trim())}/actions`, {
         method: 'POST',
         headers: { 'Idempotency-Key': crypto.randomUUID() },
         body: JSON.stringify({
           institution_id: institution.trim(),
-          program_id: program.trim(),
-          expected_revision: Number(revision),
-          action: action.trim(),
-          ...(reason.trim() ? { reason: reason.trim() } : {}),
+          program_id: payload.programId || program.trim(),
+          expected_revision: payload.expectedRevision,
+          action: payload.action,
+          ...(payload.team_id ? { team_id: payload.team_id } : {}),
+          ...(payload.assignee_id ? { assignee_id: payload.assignee_id } : {}),
+          ...(payload.reason ? { reason: payload.reason } : {}),
+          ...(payload.disposition ? { disposition: payload.disposition } : {}),
+          ...(payload.follow_up_title ? { follow_up_title: payload.follow_up_title } : {}),
+          ...(payload.follow_up_due_at ? { follow_up_due_at: payload.follow_up_due_at } : {}),
         }),
       })
-      setData(result)
-      setNotice('Case action request completed.')
+      await reloadCasesQueue(payload.caseId)
+      setNotice(
+        payload.action === 'follow_up'
+          ? 'Follow-up task added to case checklist.'
+          : `Case status updated (${payload.action}).`,
+      )
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Case action failed.')
+      setError(e instanceof Error ? e.message : 'Case update failed.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function handlePatchFollowUp(payload: {
+    followUpId: string
+    programId: string
+    expectedRevision: number
+    status: string
+  }) {
+    const activeCaseId = String(((selectedCaseDetail?.case as Data | undefined)?.id) ?? '')
+    setLoading(true)
+    setError('')
+    setNotice('')
+    try {
+      await request(`/follow-ups/${encodeURIComponent(payload.followUpId)}`, {
+        method: 'PATCH',
+        headers: { 'Idempotency-Key': crypto.randomUUID() },
+        body: JSON.stringify({
+          institution_id: institution.trim(),
+          program_id: payload.programId || program.trim(),
+          expected_revision: payload.expectedRevision,
+          status: payload.status,
+        }),
+      })
+      await reloadCasesQueue(activeCaseId)
+      setNotice(`Follow-up marked ${payload.status.replaceAll('_', ' ')}.`)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Unable to update follow-up status.')
     } finally {
       setLoading(false)
     }
@@ -401,7 +557,10 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
         institution_id: institution.trim(),
         revision: targetRevision,
       })
-      setData(await request(`/findings/${encodeURIComponent(targetFindingId.trim())}/members?${params}`))
+      const detail = await request(`/findings/${encodeURIComponent(targetFindingId.trim())}/members?${params}`)
+      setFindingMembersDetail(detail)
+      setFindingId(targetFindingId)
+      setFindingRevision(targetRevision)
       setNotice('Finding membership loaded using current access permissions.')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to load members.')
@@ -410,25 +569,73 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
     }
   }
 
-  async function loadMembers(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault()
-    await loadMembersById(findingId, findingRevision)
-  }
-
-  async function inspectCase(targetCaseId: string) {
+  async function openLearner360(targetLearnerId: string) {
+    if (!institution.trim() || !targetLearnerId.trim()) return
+    window.scrollTo({ top: 0, behavior: 'auto' })
     setLoading(true)
     setError('')
     setNotice('')
+    setSelectedLearnerId(targetLearnerId)
+    setLearnerProfileDetail(null)
+    setLearnerProfileConsents([])
     try {
       const params = new URLSearchParams({ institution_id: institution.trim() })
-      const detail = await request(`/cases/${encodeURIComponent(targetCaseId)}?${params}`)
-      setSelectedCaseDetail(detail)
-      setCaseId(targetCaseId)
-      const caseRecord = (detail?.case ?? {}) as Data
-      if (caseRecord.revision !== undefined) {
-        setRevision(String(caseRecord.revision))
+      const [profileRes, casesRes] = await Promise.all([
+        request(`/learners/${encodeURIComponent(targetLearnerId)}?${params}`),
+        request(`/cases${filters()}`),
+      ])
+      setLearnerProfileDetail(profileRes)
+      setDirectoryCases(asArray(casesRes?.items))
+      const enrollments = asArray(profileRes?.enrollments)
+      const firstEnr = enrollments[0]
+      if (firstEnr?.id && firstEnr?.program_id) {
+        const cParams = new URLSearchParams({
+          institution_id: institution.trim(),
+          program_id: String(firstEnr.program_id),
+        })
+        try {
+          const consentRes = await request(
+            `/learners/${encodeURIComponent(String(firstEnr.id))}/consent?${cParams}`,
+          )
+          setLearnerProfileConsents(asArray(consentRes?.items))
+        } catch {
+          setLearnerProfileConsents([])
+        }
       }
-      setNotice('Case detail and briefs loaded.')
+      setNotice('Learner 360 profile loaded.')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Unable to load learner profile.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function inspectCase(targetCaseId: string) {
+    window.scrollTo({ top: 0, behavior: 'auto' })
+    setLoading(true)
+    setError('')
+    setNotice('')
+    setCasePlanDraft(null)
+    try {
+      const params = new URLSearchParams({ institution_id: institution.trim() })
+      const [detailRes, casesRes, learnersRes, capRes] = await Promise.allSettled([
+        request(`/cases/${encodeURIComponent(targetCaseId)}?${params}`),
+        directoryCases.length ? Promise.resolve(null) : request(`/cases${filters()}`),
+        directoryLearners.length ? Promise.resolve(null) : request(`/learners${filters()}`),
+        opsCapacity ? Promise.resolve(null) : fetchMergedCapacity(institution.trim(), program, cohort, availableInstitutions),
+      ])
+      if (detailRes.status === 'rejected') throw detailRes.reason
+      setSelectedCaseDetail(detailRes.value)
+      if (casesRes.status === 'fulfilled' && casesRes.value) {
+        setDirectoryCases(asArray(casesRes.value?.items))
+      }
+      if (learnersRes.status === 'fulfilled' && learnersRes.value) {
+        setDirectoryLearners(asArray(learnersRes.value?.items))
+      }
+      if (capRes.status === 'fulfilled' && capRes.value) {
+        setOpsCapacity(capRes.value)
+      }
+      setNotice('Case detail and evidence-linked brief loaded.')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to load case details.')
     } finally {
@@ -436,29 +643,31 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
     }
   }
 
-  async function saveCaseConsent(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault()
-    const caseRec = (selectedCaseDetail?.case ?? {}) as Data
-    const enrId = typeof caseRec.enrollment_id === 'string' ? caseRec.enrollment_id : ''
-    const progId = typeof caseRec.program_id === 'string' ? caseRec.program_id : program.trim()
-    if (!enrId) return
+  async function handleSaveConsent(payload: {
+    enrollmentId: string
+    programId: string
+    channel: string
+    consentStatus: string
+    destination: string
+  }) {
+    const activeCaseId = String(((selectedCaseDetail?.case as Data | undefined)?.id) ?? '')
     setLoading(true)
     setError('')
     setNotice('')
     try {
-      await request(`/learners/${encodeURIComponent(enrId)}/consent`, {
+      await request(`/learners/${encodeURIComponent(payload.enrollmentId)}/consent`, {
         method: 'PUT',
         body: JSON.stringify({
           institution_id: institution.trim(),
-          program_id: progId,
-          channel: consentChannel,
-          consent_status: consentStatusInput,
-          ...(consentDestination.trim() ? { recipient_destination: consentDestination.trim() } : {}),
+          program_id: payload.programId || program.trim(),
+          channel: payload.channel,
+          consent_status: payload.consentStatus,
+          ...(payload.destination.trim() ? { recipient_destination: payload.destination.trim() } : {}),
           evidence: { source: 'case_detail_ui' },
         }),
       })
-      await inspectCase(String(caseRec.id))
-      setNotice('Learner synthetic outreach consent updated.')
+      await reloadCasesQueue(activeCaseId)
+      setNotice('Learner outreach consent updated.')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to update consent.')
     } finally {
@@ -466,12 +675,13 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
     }
   }
 
-  async function draftCaseInterventionPlan(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault()
-    const caseRec = (selectedCaseDetail?.case ?? {}) as Data
-    const targetCaseId = typeof caseRec.id === 'string' ? caseRec.id : ''
-    const progId = typeof caseRec.program_id === 'string' ? caseRec.program_id : program.trim()
-    if (!targetCaseId || !playbookKeyInput.trim()) return
+  async function handleDraftPlan(payload: {
+    caseId: string
+    programId: string
+    playbookKey: string
+    destination: string
+  }) {
+    if (!payload.caseId || !payload.playbookKey.trim()) return
     setLoading(true)
     setError('')
     setNotice('')
@@ -480,14 +690,14 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
         method: 'POST',
         body: JSON.stringify({
           institution_id: institution.trim(),
-          program_id: progId,
-          case_id: targetCaseId,
-          playbook_key: playbookKeyInput.trim(),
-          ...(consentDestination.trim() ? { recipient_destination: consentDestination.trim() } : {}),
+          program_id: payload.programId || program.trim(),
+          case_id: payload.caseId,
+          playbook_key: payload.playbookKey.trim(),
+          ...(payload.destination.trim() ? { recipient_destination: payload.destination.trim() } : {}),
         }),
       })
       setCasePlanDraft(created)
-      setNotice('Intervention plan draft created. Review checks below and approve to bind command.')
+      setNotice('Intervention plan draft ready. Review eligibility and approve below.')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to draft intervention plan.')
     } finally {
@@ -495,16 +705,17 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
     }
   }
 
-  async function approveCasePlanDraft() {
+  async function handleApprovePlan() {
     if (!casePlanDraft) return
     const content = (casePlanDraft.content ?? {}) as Data
     const enrId = typeof content.enrollment_id === 'string' ? content.enrollment_id : ''
     const progId = typeof casePlanDraft.program_id === 'string' ? casePlanDraft.program_id : program.trim()
+    const activeCaseId = String(content.case_id ?? ((selectedCaseDetail?.case as Data | undefined)?.id ?? ''))
     setLoading(true)
     setError('')
     setNotice('')
     try {
-      const approved = await request(`/proposals/${encodeURIComponent(String(casePlanDraft.id))}/approve`, {
+      await request(`/proposals/${encodeURIComponent(String(casePlanDraft.id))}/approve`, {
         method: 'POST',
         headers: { 'Idempotency-Key': crypto.randomUUID() },
         body: JSON.stringify({
@@ -515,8 +726,8 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
         }),
       })
       setCasePlanDraft(null)
-      await inspectCase(String(content.case_id ?? caseId))
-      setNotice(`Intervention approved and bound cleanly (command ${show(approved?.command_id)}). Dispatch below.`)
+      await reloadCasesQueue(activeCaseId)
+      setNotice('Intervention plan approved and bound. Dispatch outreach when ready.')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Intervention plan approval failed.')
     } finally {
@@ -524,7 +735,8 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
     }
   }
 
-  async function dispatchCaseCommand(cmdId: string) {
+  async function handleDispatchCommand(cmdId: string) {
+    const activeCaseId = String(((selectedCaseDetail?.case as Data | undefined)?.id) ?? '')
     setLoading(true)
     setError('')
     setNotice('')
@@ -533,10 +745,10 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
         method: 'POST',
         body: JSON.stringify({ institution_id: institution.trim(), limit: 10 }),
       })
-      if (caseId) await inspectCase(caseId)
-      setNotice(`Command ${cmdId} dispatched. Case timeline and delivery status updated.`)
+      await reloadCasesQueue(activeCaseId)
+      setNotice('Outreach dispatched. Case timeline and delivery status updated.')
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Command dispatch failed.')
+      setError(err instanceof Error ? err.message : 'Outreach dispatch failed.')
     } finally {
       setLoading(false)
     }
@@ -558,32 +770,22 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
     }
   }
 
-  async function prepareBriefForRun(runId: string, targetProgramId: string) {
+  async function handlePrepareBrief(runId: string, targetProgramId: string) {
+    const activeCaseId = String(((selectedCaseDetail?.case as Data | undefined)?.id) ?? '')
     setLoading(true)
     setError('')
     setNotice('')
-    setCaseBrief(null)
     try {
       const params = new URLSearchParams({
         institution_id: institution.trim(),
         program_id: targetProgramId.trim(),
       })
-      const result = await request(
+      await request(
         `/agent-runs/${encodeURIComponent(runId.trim())}/case-brief?${params}`,
         { method: 'POST' },
       )
-      setCaseBrief(result as Data)
-      setBriefId(String(result?.id ?? ''))
-      if (selectedCaseDetail?.case) {
-        const c = selectedCaseDetail.case as Data
-        if (typeof c.id === 'string') {
-          const detail = await request(
-            `/cases/${encodeURIComponent(c.id)}?institution_id=${encodeURIComponent(institution.trim())}`,
-          )
-          setSelectedCaseDetail(detail)
-        }
-      }
-      setNotice('CaseBrief prepared successfully.')
+      await reloadCasesQueue(activeCaseId)
+      setNotice('Evidence-linked CaseBrief generated for this case.')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'CaseBrief preparation failed.')
     } finally {
@@ -591,151 +793,83 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
     }
   }
 
-  async function prepareCaseBrief(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault()
-    await prepareBriefForRun(briefRunId, program)
-  }
-
-  async function retrieveCaseBrief(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault()
-    setLoading(true)
-    setError('')
-    setNotice('')
-    setCaseBrief(null)
-    try {
-      const params = new URLSearchParams({
-        institution_id: institution.trim(),
-      })
-      const result = await request(
-        `/case-briefs/${encodeURIComponent(briefId.trim())}?${params}`,
-      )
-      setCaseBrief(result as Data)
-      setNotice('CaseBrief retrieved successfully after access checks.')
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'CaseBrief retrieval failed.')
-    } finally {
-      setLoading(false)
-    }
-  }
-
   const record = data && typeof data === 'object' && !Array.isArray(data) ? data as Data : null
   const items = record && Array.isArray(record.items) ? record.items : null
+  const tokenParsed = keycloak.tokenParsed as Record<string, unknown> | undefined
+  const identity = getDisplayIdentity(tokenParsed)
+  const currentUserId = typeof tokenParsed?.sub === 'string' ? tokenParsed.sub : identity.username
+  const selectedInstObj = availableInstitutions.find(item => item.id === institution)
+  const selectedProgObj = selectedInstObj?.programs.find(item => item.id === program)
+  const selectedCohortObj = selectedProgObj?.cohorts.find(item => item.id === cohort)
 
   return (
-    <div className="p1-shell">
-      <header className="p1-header">
-        <div>
-          <span className="p1-kicker">ACADEMIC OPERATIONS · P1–P3</span>
-          <h1>CohortOps</h1>
-          <p>Learner Success Operations Platform</p>
-        </div>
-        <button className="p1-secondary" onClick={onBack}>Open AA004 Demo</button>
-        <button className="p1-secondary" onClick={() => void logoutKeycloak()}>Sign out</button>
-      </header>
+    <div className="co-app">
+      <EnterpriseTopShell
+        authenticated={authenticated}
+        authInitializing={authInitializing}
+        identityName={identity.name}
+        persona={persona}
+        onPersonaChange={nextPersona => {
+          setPersona(nextPersona)
+          const landing = PERSONA_CONFIG[nextPersona].landingTab
+          setTab(landing)
+          void refresh(landing)
+        }}
+        institutions={availableInstitutions}
+        institution={institution}
+        program={program}
+        cohort={cohort}
+        lastSyncedLabel={lastSyncedLabel}
+        loading={loading}
+        onInstitutionChange={id => {
+          const selected = availableInstitutions.find(item => item.id === id)
+          const programs = selected?.programs ?? []
+          const nextProgram = programs.length === 1 ? programs[0] : undefined
+          const cohorts = nextProgram?.cohorts ?? []
+          setInstitution(id)
+          setProgram(nextProgram?.id ?? '')
+          setCohort(cohorts.length === 1 ? cohorts[0].id : '')
+          setData(null)
+          setOpsFindings([])
+          setSelectedCaseDetail(null)
+          setSelectedLearnerId('')
+          setLearnerProfileDetail(null)
+          setLearnerProfileConsents([])
+        }}
+        onProgramChange={id => {
+          const selected = availableInstitutions
+            .find(item => item.id === institution)
+            ?.programs.find(item => item.id === id)
+          const cohorts = selected?.cohorts ?? []
+          setProgram(id)
+          setCohort(cohorts.length === 1 ? cohorts[0].id : '')
+          setData(null)
+          setOpsFindings([])
+          setSelectedCaseDetail(null)
+          setSelectedLearnerId('')
+          setLearnerProfileDetail(null)
+          setLearnerProfileConsents([])
+        }}
+        onCohortChange={id => {
+          setCohort(id)
+          setData(null)
+          setOpsFindings([])
+        }}
+        onRefresh={() => void refresh(tab)}
+        onSignOut={() => void logoutKeycloak()}
+        activeTab={tab}
+        onTabChange={nextTab => {
+          window.scrollTo({ top: 0, behavior: 'auto' })
+          setTab(nextTab)
+          void refresh(nextTab)
+        }}
+      />
 
-      <section className="p1-panel">
-        <span className="p1-kicker">SECURE API CONNECTION</span>
-        <h2>Institution connection</h2>
-        <div className="p1-fields">
-          <div className="wide">
-            <strong>Identity provider</strong>
-            <p>
-              {authInitializing
-                ? 'Connecting to Keycloak…'
-                : authenticated
-                  ? 'Signed in. Access tokens renew automatically.'
-                  : 'Waiting for Keycloak sign-in…'}
-            </p>
-          </div>
-          <label>Institution
-            <select
-              value={institution}
-              disabled={!availableInstitutions.length || loading}
-              onChange={e => {
-                const selected = availableInstitutions.find(item => item.id === e.target.value)
-                const programs = selected?.programs ?? []
-                const nextProgram = programs.length === 1 ? programs[0] : undefined
-                const cohorts = nextProgram?.cohorts ?? []
-                setInstitution(e.target.value)
-                setProgram(nextProgram?.id ?? '')
-                setCohort(cohorts.length === 1 ? cohorts[0].id : '')
-                setData(null)
-                setOpsFindings([])
-                setSelectedCaseDetail(null)
-              }}
-            >
-              <option value="">Select institution</option>
-              {availableInstitutions.map(item => (
-                <option key={item.id} value={item.id}>{item.name}</option>
-              ))}
-            </select>
-          </label>
-          <label>Program
-            <select
-              value={program}
-              disabled={!institution || loading}
-              onChange={e => {
-                const selected = availableInstitutions
-                  .find(item => item.id === institution)
-                  ?.programs.find(item => item.id === e.target.value)
-                const cohorts = selected?.cohorts ?? []
-                setProgram(e.target.value)
-                setCohort(cohorts.length === 1 ? cohorts[0].id : '')
-                setData(null)
-                setOpsFindings([])
-                setSelectedCaseDetail(null)
-              }}
-            >
-              <option value="">Select program</option>
-              {availableInstitutions
-                .find(item => item.id === institution)?.programs.map(item => (
-                  <option key={item.id} value={item.id}>{item.name}</option>
-                ))}
-            </select>
-          </label>
-          <label>Cohort
-            <select
-              value={cohort}
-              disabled={!program || loading}
-              onChange={e => {
-                setCohort(e.target.value)
-                setData(null)
-                setOpsFindings([])
-              }}
-            >
-              <option value="">Select cohort</option>
-              {availableInstitutions
-                .find(item => item.id === institution)?.programs
-                .find(item => item.id === program)?.cohorts.map(item => (
-                  <option key={item.id} value={item.id}>
-                    {item.name} ({item.academic_year})
-                  </option>
-                ))}
-            </select>
-          </label>
-        </div>
-        <div className="p1-actions">
-          <span>Token remains in memory and is not saved.</span>
-          <button className="p1-primary" onClick={() => void refresh()} disabled={loading}>
-            {loading ? 'Loading…' : 'Connect / Refresh'}
-          </button>
-        </div>
-      </section>
+      <main className="co-main">
+        {error && <div className="co-banner co-banner-error" role="alert"><span>{error}</span></div>}
+        {notice && <div className="co-banner co-banner-notice" role="status"><span>{notice}</span></div>}
 
-      <nav className="p1-tabs">
-        {tabs.map(item => (
-          <button key={item.id} className={tab === item.id ? 'active' : ''}
-            onClick={() => { setTab(item.id); void refresh(item.id) }}>{item.label}</button>
-        ))}
-      </nav>
-
-      {error && <div className="p1-error" role="alert">{error}</div>}
-      {notice && <div className="p1-notice" role="status">{notice}</div>}
-
-      <main>
-        {tab === 'monitoring' ? (
-          <P2Monitoring institution={institution} program={program} cohort={cohort} />
-        ) : tab === 'capacity' ? (
+        {tab === 'capacity' ? (
           <P4TeamCapacity
             institution={institution}
             program={program}
@@ -757,509 +891,282 @@ export default function P1Workspace({ onBack }: { onBack: () => void }) {
             getToken={getFreshAccessToken}
           />
         ) : tab === 'admin' ? (
-          <>
-            <P3AdminConfiguration
-              institution={institution}
-              program={program}
-              request={request}
-            />
-            <P5GovernanceAndReadiness
-              institution={institution}
-              program={program}
-              cohort={cohort}
-              request={request}
-            />
-          </>
-        ) : <>
-        <section className="p1-panel">
-          <div className="p1-heading">
-            <div><span className="p1-kicker">LIVE BACKEND DATA</span><h2>{tabs.find(t => t.id === tab)?.label}</h2></div>
-            <div className="p1-heading-actions">
-              {tab === 'learners' && (
-                <button
-                  className="p1-primary"
-                  type="button"
-                  onClick={() => void exportLearners()}
-                  disabled={loading || !authenticated || !institution}
-                >
-                  {loading ? 'Working…' : 'Export CSV'}
-                </button>
-              )}
-              <button className="p1-secondary" onClick={() => void refresh()} disabled={loading}>Refresh</button>
+          <div>
+            <div className="co-page-header">
+              <div>
+                <span className="co-page-eyebrow">RESTRICTED OPERATIONS CONSOLE</span>
+                <h1 className="co-page-title">Admin &amp; Operations</h1>
+                <p className="co-page-subtitle">
+                  Data source connections, support policies, AI governance &amp; execution traces, SSO access, and rollout readiness.
+                </p>
+              </div>
             </div>
-          </div>
-
-          {record && tab === 'operations' && (
-            <div className="p1-metrics">
-              {['learners', 'active_enrollments', 'open_cases', 'signals', 'open_follow_ups'].map(key => (
-                <div className="p1-metric" key={key}>
-                  <span>{key.replaceAll('_', ' ')}</span>
-                  <strong>{show(record[key])}</strong>
-                </div>
+            <div className="co-subtabs" role="tablist" aria-label="Administration areas">
+              {[
+                ...ADMIN_SUBTABS,
+                { id: 'ai' as AdminSubTab, label: 'AI Governance & Traces' },
+              ].map(st => (
+                <button
+                  key={st.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={adminSubTab === st.id}
+                  className={`co-subtab ${adminSubTab === st.id ? 'active' : ''}`}
+                  onClick={() => {
+                    setAdminSubTab(st.id)
+                    void refresh('admin', st.id)
+                  }}
+                >
+                  {st.label}
+                </button>
               ))}
             </div>
-          )}
-
-          {tab === 'operations' && (
-            <div className="p3-grid">
-              <h3>Cohort findings &amp; verified investigations</h3>
-              {opsFindings.length ? opsFindings.map((finding, idx) => {
-                const inv = (finding.investigation ?? null) as Data | null
-                const expl = (inv?.explanation ?? null) as Data | null
-                const fId = typeof finding.finding_id === 'string' ? finding.finding_id : ''
-                const fRev = typeof finding.revision === 'number' ? String(finding.revision) : '1'
-                return (
-                  <article className="p3-card" key={`${fId}-${idx}`}>
-                    <div className="p1-heading">
-                      <div>
-                        <span className="p1-kicker">
-                          COHORT {show(finding.cohort_name)} · POLICY REV {show(finding.policy_revision)}
-                        </span>
-                        <h4>{show(finding.concern)}</h4>
-                      </div>
-                      <span className={`p3-badge ${finding.coverage_status === 'complete' ? 'ok' : 'warn'}`}>
-                        coverage={show(finding.coverage_status)}
-                      </span>
-                    </div>
-                    <p>
-                      <strong>{show(finding.visible_affected_count)}</strong> affected learners ·{' '}
-                      <strong>{show(finding.open_case_count)}</strong> with open cases ·{' '}
-                      <strong>{show(finding.without_case_count)}</strong> without open case
-                      {finding.visibility_reduced === true && ' (filtered by current access)'}
+            {adminSubTab === 'sources' && (
+              <P2Monitoring institution={institution} program={program} cohort={cohort} />
+            )}
+            {adminSubTab === 'policies' && (
+              <P3AdminConfiguration institution={institution} program={program} request={request} />
+            )}
+            {(adminSubTab === 'access' || adminSubTab === 'readiness') && (
+              <P5GovernanceAndReadiness
+                institution={institution}
+                program={program}
+                cohort={cohort}
+                request={request}
+                activeSection={adminSubTab}
+              />
+            )}
+            {adminSubTab === 'ai' && (
+              <section className="co-card">
+                <div className="co-card-head">
+                  <div>
+                    <span className="co-page-eyebrow">OPERATOR &amp; CONFIG ADMIN ACCESS</span>
+                    <h2>Bounded AI Execution History &amp; Traces</h2>
+                    <p className="co-page-subtitle">
+                      Audited executions across Cohort Investigation, Learner Case Briefs, and Outcome Reviews. Diagnostic trace fields are gated by RBAC.
                     </p>
-                    {inv && (
-                      <div>
-                        <span className={`p3-badge ${inv.status === 'validated' ? 'ok' : 'warn'}`}>
-                          Investigation: {show(inv.status)} · provider_executed={show(inv.provider_executed)}
-                        </span>
-                        {expl && (
-                          <>
-                            <p>{show(expl.summary)}</p>
-                            {Array.isArray(expl.reasons) && expl.reasons.length > 0 && (
-                              <ul className="p3-list">
-                                {(expl.reasons as string[]).map((r, rIdx) => (
-                                  <li key={rIdx}>{r}</li>
-                                ))}
-                              </ul>
-                            )}
-                          </>
-                        )}
-                      </div>
-                    )}
-                    {fId && (
-                      <div className="p1-actions">
-                        <button
-                          className="p1-primary"
-                          type="button"
-                          disabled={loading}
-                          onClick={() => {
-                            setTab('findings')
-                            setFindingId(fId)
-                            setFindingRevision(fRev)
-                            void loadMembersById(fId, fRev)
-                          }}
-                        >
-                          Inspect affected learners →
-                        </button>
-                      </div>
-                    )}
-                  </article>
-                )
-              }) : (
-                <p className="p1-muted">No cohort findings available in your current scope.</p>
-              )}
-            </div>
-          )}
-
-          {items ? (
-            <div className="p1-table-wrap">
-              <table>
-                <thead><tr>
-                  {Object.keys((items[0] && typeof items[0] === 'object' ? items[0] : { result: '' }) as Data)
-                    .map(key => <th key={key}>{key.replaceAll('_', ' ')}</th>)}
-                  {(tab === 'findings' || tab === 'cases' || tab === 'agent_runs') && <th>Action</th>}
-                </tr></thead>
-                <tbody>
-                  {items.length ? items.map((item, i) => {
-                    const row = item as Data
-                    const rowFindingId = typeof row.finding_id === 'string' ? row.finding_id : ''
-                    const rowRevision = typeof row.revision === 'number' ? String(row.revision) : '1'
-                    const rowId = typeof row.id === 'string' ? row.id : ''
-                    return (
-                      <tr key={i}>
-                        {Object.entries(row).map(([key, value]) => (
-                          <td key={key}>{show(value)}</td>
-                        ))}
-                        {tab === 'findings' && (
-                          <td>
-                            <div className="p1-actions">
-                              <button
-                                className="p1-secondary"
-                                type="button"
-                                disabled={!rowFindingId || loading}
-                                onClick={() => {
-                                  setFindingId(rowFindingId)
-                                  setFindingRevision(rowRevision)
-                                  setNotice('Finding selected. You can now load its visible members.')
-                                  setError('')
-                                }}
-                              >
-                                Select
-                              </button>
-                              <button
-                                className="p1-primary"
-                                type="button"
-                                disabled={!rowFindingId || loading}
-                                onClick={() => {
-                                  setCapacityFindingId(rowFindingId)
-                                  setCapacityFindingRev(rowRevision)
-                                  setTab('capacity')
-                                }}
-                              >
-                                Plan capacity
-                              </button>
-                            </div>
-                          </td>
-                        )}
-                        {tab === 'cases' && (
-                          <td>
-                            <button
-                              className="p1-secondary"
-                              type="button"
-                              disabled={!rowId || loading}
-                              onClick={() => void inspectCase(rowId)}
-                            >
-                              Inspect brief
-                            </button>
-                          </td>
-                        )}
-                        {tab === 'agent_runs' && (
-                          <td>
-                            <button
-                              className="p1-secondary"
-                              type="button"
-                              disabled={!rowId || loading}
-                              onClick={() => void inspectAgentRun(rowId)}
-                            >
-                              Inspect run
-                            </button>
-                          </td>
-                        )}
-                      </tr>
-                    )
-                  }) : <tr><td colSpan={13}>No records returned.</td></tr>}
-                </tbody>
-              </table>
-            </div>
-          ) : (data !== null && tab !== 'operations') ? <pre className="p1-json">{JSON.stringify(data, null, 2)}</pre>
-            : (tab !== 'operations' && <p className="p1-muted">Connect with an authorized account to load real records.</p>)}
-
-          {record?.scope_rechecked === true && <p className="p1-muted">Current access scope rechecked by backend.</p>}
-        </section>
-
-        {tab === 'agent_runs' && selectedRunDetail && (
-          <section className="p1-panel">
-            <span className="p1-kicker">RESTRICTED OPERATIONS VIEW</span>
-            <h2>AgentRun Detail · {show(selectedRunDetail.id)}</h2>
-            <p>
-              <strong>Capability:</strong> {show(selectedRunDetail.capability)} ·{' '}
-              <strong>Status:</strong> {show(selectedRunDetail.status)} ·{' '}
-              <strong>Provider executed:</strong> {show(selectedRunDetail.provider_executed)}
-            </p>
-            {selectedRunDetail.trace_visible === true ? (
-              <pre className="p1-json">{JSON.stringify(selectedRunDetail, null, 2)}</pre>
-            ) : (
-              <p className="p1-muted">
-                Restricted diagnostic trace fields are hidden unless you hold
-                technical_operator or configuration_administrator access.
-              </p>
-            )}
-          </section>
-        )}
-
-        {tab === 'cases' && selectedCaseDetail && (
-          <section className="p1-panel">
-            <span className="p1-kicker">CASE DETAIL &amp; EVIDENCE-LINKED BRIEF</span>
-            <h2>Case {show((selectedCaseDetail.case as Data | undefined)?.id)}</h2>
-            <p>
-              <strong>Concern:</strong> {show((selectedCaseDetail.case as Data | undefined)?.concern)} ·{' '}
-              <strong>Status:</strong> {show((selectedCaseDetail.case as Data | undefined)?.status)} ·{' '}
-              <strong>Revision:</strong> {show((selectedCaseDetail.case as Data | undefined)?.revision)}
-            </p>
-
-            <h3>Associated AgentRuns</h3>
-            {asArray(selectedCaseDetail.agent_runs).length ? (
-              <div className="p1-table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Run ID</th>
-                      <th>Trigger rev</th>
-                      <th>Status</th>
-                      <th>Provider executed</th>
-                      <th>Action</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {asArray(selectedCaseDetail.agent_runs).map((runRow, idx) => (
-                      <tr key={idx}>
-                        <td>{show(runRow.id)}</td>
-                        <td>{show(runRow.trigger_revision)}</td>
-                        <td>{show(runRow.status)}</td>
-                        <td>{show(runRow.provider_executed)}</td>
-                        <td>
-                          <button
-                            className="p1-primary"
-                            type="button"
-                            disabled={loading || typeof runRow.id !== 'string'}
-                            onClick={() => void prepareBriefForRun(
-                              String(runRow.id),
-                              String(runRow.program_id ?? program),
-                            )}
-                          >
-                            Prepare CaseBrief
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <p className="p1-muted">No preparation AgentRuns recorded for this case yet.</p>
-            )}
-
-            <h3>Persisted CaseBriefs</h3>
-            <div className="p3-grid">
-              {asArray(selectedCaseDetail.briefs).length ? (
-                asArray(selectedCaseDetail.briefs).map((b, idx) => (
-                  <BriefDisplay key={String(b.id ?? idx)} brief={b} />
-                ))
-              ) : (
-                <p className="p1-muted">No CaseBrief has been prepared for this case yet.</p>
-              )}
-            </div>
-
-            <h3>Outreach Consent &amp; Intervention Planning (P4)</h3>
-            <div className="p1-two">
-              <article className="p3-card">
-                <h4>Learner Synthetic Consent</h4>
-                <div className="p1-table-wrap">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Channel</th>
-                        <th>Status</th>
-                        <th>Destination</th>
-                        <th>Rev</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {asArray(selectedCaseDetail.consents).length ? asArray(selectedCaseDetail.consents).map((c, idx) => (
-                        <tr key={idx}>
-                          <td>{show(c.channel)}</td>
-                          <td><span className={`p3-badge ${c.consent_status === 'granted' ? 'ok' : 'warn'}`}>{show(c.consent_status)}</span></td>
-                          <td>{show(c.recipient_destination)}</td>
-                          <td>{show(c.revision)}</td>
-                        </tr>
-                      )) : <tr><td colSpan={4}>No consent recorded yet (pending).</td></tr>}
-                    </tbody>
-                  </table>
+                  </div>
+                  <button
+                    className="co-btn-secondary"
+                    type="button"
+                    onClick={() => void refresh('admin', 'ai')}
+                    disabled={loading}
+                  >
+                    Refresh Runs
+                  </button>
                 </div>
-                <form className="p1-form" onSubmit={e => void saveCaseConsent(e)}>
-                  <label>
-                    Channel
-                    <select value={consentChannel} onChange={e => setConsentChannel(e.target.value)}>
-                      <option value="synthetic_outreach">synthetic_outreach</option>
-                      <option value="email">email</option>
-                      <option value="sms">sms</option>
-                    </select>
-                  </label>
-                  <label>
-                    Consent status
-                    <select value={consentStatusInput} onChange={e => setConsentStatusInput(e.target.value)}>
-                      <option value="granted">granted</option>
-                      <option value="revoked">revoked</option>
-                      <option value="denied">denied</option>
-                      <option value="pending">pending</option>
-                    </select>
-                  </label>
-                  <label>
-                    Synthetic test destination (.example / synthetic:)
-                    <input value={consentDestination} onChange={e => setConsentDestination(e.target.value)} placeholder="learner@cohortops.example" />
-                  </label>
-                  <button className="p1-secondary" disabled={loading}>Save consent</button>
-                </form>
-              </article>
 
-              <article className="p3-card">
-                <h4>Plan Controlled Outreach</h4>
-                <form className="p1-form" onSubmit={e => void draftCaseInterventionPlan(e)}>
-                  <label>
-                    Outreach playbook key
-                    <input value={playbookKeyInput} onChange={e => setPlaybookKeyInput(e.target.value)} placeholder="missed_milestone_check_in" />
-                  </label>
-                  <button className="p1-primary" disabled={loading}>Draft intervention plan</button>
-                </form>
-                {casePlanDraft && (
-                  <div className="p3-card" style={{ marginTop: 12 }}>
-                    <span className={`p3-badge ${(casePlanDraft.content as Data | undefined)?.eligible_for_outreach ? 'ok' : 'warn'}`}>
-                      eligible_for_outreach={show((casePlanDraft.content as Data | undefined)?.eligible_for_outreach)}
-                    </span>
-                    <p className="p1-muted">
-                      Warnings: {show((casePlanDraft.content as Data | undefined)?.consent_warnings)} · Outreach config rev: {show(casePlanDraft.configuration_revision)}
-                    </p>
-                    <button className="p1-primary" type="button" disabled={loading} onClick={() => void approveCasePlanDraft()}>
-                      Approve &amp; Bind Command
-                    </button>
+                {items ? (
+                  items.length ? (
+                    <div className="p1-table-wrap">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Run Handle</th>
+                            <th>Capability</th>
+                            <th>Trigger Rev</th>
+                            <th>Status</th>
+                            <th>AI Provider</th>
+                            <th>Queued</th>
+                            <th>Diagnostic View</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {items.map((item, i) => {
+                            const row = item as Data
+                            const rowId = typeof row.id === 'string' ? row.id : ''
+                            const st = String(row.status ?? '')
+                            const stCls =
+                              st === 'validated' || st === 'completed'
+                                ? 'co-pill-ok'
+                                : st === 'fallback' || st === 'queued'
+                                  ? 'co-pill-warn'
+                                  : 'co-pill-danger'
+                            return (
+                              <tr key={rowId || i}>
+                                <td className="co-handle">{shortHandle(row.id, 'RUN')}</td>
+                                <td><strong>{humanizeCode(row.capability)}</strong></td>
+                                <td>Rev #{String(row.trigger_revision ?? 1)}</td>
+                                <td><span className={`co-pill ${stCls}`}>{humanizeCode(st)}</span></td>
+                                <td>
+                                  <span className={`co-pill ${row.provider_executed ? 'co-pill-info' : 'co-pill-neutral'}`}>
+                                    {row.provider_executed ? 'Executed' : 'Fallback / Cached'}
+                                  </span>
+                                </td>
+                                <td>{formatDateTime(row.queued_at)}</td>
+                                <td>
+                                  <button
+                                    className="co-btn-secondary"
+                                    type="button"
+                                    disabled={!rowId || loading}
+                                    onClick={() => void inspectAgentRun(rowId)}
+                                  >
+                                    Inspect Run →
+                                  </button>
+                                </td>
+                              </tr>
+                            )
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <div className="co-empty-box">
+                      No bounded AI executions recorded in this scope yet. Runs appear automatically when a cohort investigation, learner case brief, or outcome review executes.
+                    </div>
+                  )
+                ) : (
+                  <div className="co-empty-box">
+                    Select an institution above and click Refresh Runs to view permitted execution history.
                   </div>
                 )}
-              </article>
-            </div>
 
-            <h3>Interventions, Delivery Status &amp; Timeline</h3>
-            <div className="p3-grid">
-              <div className="p1-table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Intervention</th>
-                      <th>Consent</th>
-                      <th>Delivery status</th>
-                      <th>Provider corr ID</th>
-                      <th>Updated</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {asArray(selectedCaseDetail.interventions).length ? asArray(selectedCaseDetail.interventions).map((intv, idx) => (
-                      <tr key={idx}>
-                        <td>{show(intv.intervention_type)}</td>
-                        <td>{show(intv.consent_status)}</td>
-                        <td><span className={`p3-badge ${intv.delivery_status === 'delivered' ? 'ok' : 'warn'}`}>{show(intv.delivery_status)}</span></td>
-                        <td>{show(intv.provider_correlation_id)}</td>
-                        <td>{show(intv.updated_at)}</td>
-                      </tr>
-                    )) : <tr><td colSpan={5}>No interventions recorded yet.</td></tr>}
-                  </tbody>
-                </table>
-              </div>
-
-              {asArray(selectedCaseDetail.action_commands).map((cmd, idx) => (
-                <article className="p3-card" key={idx}>
-                  <div className="p1-heading">
-                    <div>
-                      <span className="p1-kicker">{show(cmd.command_type)}</span>
-                      <h4>Command {show(cmd.id)}</h4>
+                {selectedRunDetail && (
+                  <div className="co-attention-card" style={{ marginTop: 16 }}>
+                    <div className="co-card-head" style={{ marginBottom: 8 }}>
+                      <div>
+                        <span className="co-page-eyebrow">RESTRICTED OPERATIONS VIEW</span>
+                        <h3>Execution {shortHandle(selectedRunDetail.id, 'RUN')}</h3>
+                      </div>
+                      <button
+                        className="co-btn-secondary"
+                        type="button"
+                        onClick={() => setSelectedRunDetail(null)}
+                      >
+                        Close
+                      </button>
                     </div>
-                    <span className={`p3-badge ${cmd.status === 'completed' ? 'ok' : 'warn'}`}>{show(cmd.status)}</span>
+                    <div className="co-meta-strip">
+                      <span><strong>Capability:</strong> {humanizeCode(selectedRunDetail.capability)}</span>
+                      <span><strong>Status:</strong> {humanizeCode(selectedRunDetail.status)}</span>
+                      <span><strong>AI Executed:</strong> {selectedRunDetail.provider_executed ? 'Yes' : 'Fallback / No'}</span>
+                      <span><strong>Queued:</strong> {formatDateTime(selectedRunDetail.queued_at)}</span>
+                    </div>
+                    {selectedRunDetail.trace_visible === true ? (
+                      <details open>
+                        <summary style={{ cursor: 'pointer', fontSize: 12, fontWeight: 600, color: 'var(--co-brand-teal)' }}>
+                          Operator Diagnostic Trace Fields
+                        </summary>
+                        <pre className="p1-json" style={{ marginTop: 8 }}>{JSON.stringify(selectedRunDetail, null, 2)}</pre>
+                      </details>
+                    ) : (
+                      <div className="co-banner co-banner-info" style={{ marginBottom: 0 }}>
+                        <span>
+                          Restricted diagnostic trace fields are hidden unless you hold Technical Operator or Configuration Administrator access.
+                        </span>
+                      </div>
+                    )}
                   </div>
-                  <p className="p1-muted">Counts: {show(cmd.status_counts)}</p>
-                  {asArray(cmd.targets).some(t => t.execution_status === 'pending') && (
-                    <button className="p1-primary" type="button" disabled={loading} onClick={() => void dispatchCaseCommand(String(cmd.id))}>
-                      Dispatch pending outreach
-                    </button>
-                  )}
-                </article>
-              ))}
-
-              <div className="p1-table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Rev</th>
-                      <th>Event</th>
-                      <th>From → To</th>
-                      <th>Reason / Detail</th>
-                      <th>Occurred</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {asArray(selectedCaseDetail.events).map((ev, idx) => (
-                      <tr key={idx}>
-                        <td>{show(ev.revision)}</td>
-                        <td>{show(ev.event_type)}</td>
-                        <td>{show(ev.from_status)} → {show(ev.to_status)}</td>
-                        <td>{show(ev.reason)} {ev.event_data ? `· ${show(ev.event_data)}` : ''}</td>
-                        <td>{show(ev.occurred_at)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </section>
-        )}
-
-        {tab === 'cases' && (
-          <div className="p1-two">
-            <section className="p1-panel">
-              <span className="p1-kicker">CASE INTAKE</span><h2>Create a support case</h2>
-              <form className="p1-form" onSubmit={createCase}>
-                <label>Enrollment UUID<input required value={enrollment} onChange={e => setEnrollment(e.target.value)} /></label>
-                <label>Concern<input required value={concern} onChange={e => setConcern(e.target.value)} /></label>
-                <button className="p1-primary" disabled={loading || !authenticated || !institution || !program}>Create case</button>
-              </form>
-              <p className="p1-muted">Uses the authenticated API and an idempotency key.</p>
-            </section>
-            <section className="p1-panel">
-              <span className="p1-kicker">CASE WORKFLOW</span><h2>Submit a case action</h2>
-              <form className="p1-form" onSubmit={submitAction}>
-                <label>Case UUID<input required value={caseId} onChange={e => setCaseId(e.target.value)} /></label>
-                <label>Expected revision<input required type="number" min="1" value={revision} onChange={e => setRevision(e.target.value)} /></label>
-                <label>Action value<input required value={action} onChange={e => setAction(e.target.value)} /></label>
-                <label>Reason, if required<input value={reason} onChange={e => setReason(e.target.value)} /></label>
-                <button className="p1-primary" disabled={loading || !authenticated || !institution || !program}>Submit action</button>
-              </form>
-              <p className="p1-muted">Backend checks current authorization and expected revision.</p>
-            </section>
+                )}
+              </section>
+            )}
           </div>
-        )}
-
-        {tab === 'cases' && (
-          <section className="p1-panel">
-            <span className="p1-kicker">P3 · LEARNER CASE PREPARATION (DIRECT LOOKUP)</span>
-            <h2>Evidence-linked CaseBrief</h2>
-            <form className="p1-inline" onSubmit={prepareCaseBrief}>
-              <label>Agent Run UUID
-                <input required value={briefRunId}
-                  onChange={e => setBriefRunId(e.target.value)} />
-              </label>
-              <button className="p1-primary"
-                disabled={loading || !authenticated || !institution || !program}>
-                Prepare CaseBrief
-              </button>
-            </form>
-            <form className="p1-inline" onSubmit={retrieveCaseBrief}>
-              <label>CaseBrief UUID
-                <input required value={briefId}
-                  onChange={e => setBriefId(e.target.value)} />
-              </label>
-              <button className="p1-primary"
-                disabled={loading || !authenticated || !institution}>
-                Retrieve CaseBrief
-              </button>
-            </form>
-            {caseBrief && <BriefDisplay brief={caseBrief} />}
-            <p className="p1-muted">
-              CaseBriefs are deterministic and immutable. Current access is
-              rechecked by the backend. This workflow does not perform
-              autonomous case actions.
-            </p>
-          </section>
-        )}
-        {tab === 'findings' && (
-          <section className="p1-panel">
-            <span className="p1-kicker">FINDING MEMBERSHIP</span><h2>Review visible finding members</h2>
-            <form className="p1-inline" onSubmit={loadMembers}>
-              <label>Finding UUID<input required value={findingId} onChange={e => setFindingId(e.target.value)} /></label>
-              <label>Revision<input required type="number" min="1" value={findingRevision} onChange={e => setFindingRevision(e.target.value)} /></label>
-              <button className="p1-primary" disabled={loading || !authenticated || !institution}>Load members</button>
-            </form>
-          </section>
-        )}
-        </>}
+        ) : tab === 'operations' ? (
+          <ExecutiveOverview
+            summary={record}
+            findings={opsFindings}
+            capacity={opsCapacity}
+            outcomes={opsOutcomes}
+            feedHealth={opsFeedHealth}
+            programName={selectedProgObj?.name ?? ''}
+            cohortName={selectedCohortObj ? `${selectedCohortObj.name} (${selectedCohortObj.academic_year})` : ''}
+            loading={loading}
+            onNavigateTab={nextTab => {
+              setTab(nextTab)
+              void refresh(nextTab)
+            }}
+            onNavigateAdminSources={() => {
+              setTab('admin')
+              setAdminSubTab('sources')
+              void refresh('admin', 'sources')
+            }}
+            onOpenFinding={(fId, fRev) => {
+              setTab('findings')
+              setFindingId(fId)
+              setFindingRevision(fRev)
+              void loadMembersById(fId, fRev)
+            }}
+          />
+        ) : tab === 'findings' ? (
+          <BatchAlertsWorkspace
+            findings={opsFindings}
+            selectedFindingId={findingId}
+            selectedFindingRevision={findingRevision}
+            membersDetail={findingMembersDetail}
+            programName={selectedProgObj?.name ?? ''}
+            cohortName={selectedCohortObj ? `${selectedCohortObj.name} (${selectedCohortObj.academic_year})` : ''}
+            loading={loading}
+            onSelectFinding={(fId, fRev) => {
+              void loadMembersById(fId, fRev)
+            }}
+            onPlanCapacity={(fId, fRev) => {
+              setCapacityFindingId(fId)
+              setCapacityFindingRev(fRev)
+              setTab('capacity')
+              void refresh('capacity')
+            }}
+            onOpenCase={targetCaseId => {
+              setTab('cases')
+              void inspectCase(targetCaseId)
+            }}
+            onOpenLearner={targetLearnerId => {
+              setTab('learners')
+              void refresh('learners')
+              void openLearner360(targetLearnerId)
+            }}
+          />
+        ) : tab === 'learners' ? (
+          <LearnerDirectoryAndProfile
+            institutions={availableInstitutions}
+            institutionId={institution}
+            learners={directoryLearners}
+            cases={directoryCases}
+            selectedLearnerId={selectedLearnerId}
+            learnerProfile={learnerProfileDetail}
+            learnerConsents={learnerProfileConsents}
+            loading={loading}
+            onRefresh={() => void refresh('learners')}
+            onExportCsv={() => void exportLearners()}
+            onSelectLearner={id => void openLearner360(id)}
+            onCloseProfile={() => {
+              setSelectedLearnerId('')
+              setLearnerProfileDetail(null)
+              setLearnerProfileConsents([])
+            }}
+            onOpenCase={targetCaseId => {
+              setTab('cases')
+              void inspectCase(targetCaseId)
+            }}
+          />
+        ) : tab === 'cases' ? (
+          <CounsellorCaseWorkspace
+            cases={directoryCases}
+            learners={directoryLearners}
+            teams={asArray(opsCapacity?.teams)}
+            currentUserId={currentUserId}
+            selectedCaseDetail={selectedCaseDetail}
+            casePlanDraft={casePlanDraft}
+            loading={loading}
+            canCreateCase={Boolean(authenticated && institution && program)}
+            onSelectCase={targetCaseId => void inspectCase(targetCaseId)}
+            onRefreshCases={() => void refresh('cases')}
+            onCreateCase={handleCreateCase}
+            onCaseAction={handleCaseAction}
+            onPatchFollowUp={handlePatchFollowUp}
+            onPrepareBrief={handlePrepareBrief}
+            onSaveConsent={handleSaveConsent}
+            onDraftPlan={handleDraftPlan}
+            onApprovePlan={handleApprovePlan}
+            onDispatchCommand={handleDispatchCommand}
+          />
+        ) : null}
       </main>
-      <footer className="p1-footer">CohortOps P1–P5 · Authenticated API workspace · No synthetic records</footer>
+      <footer className="co-footer">
+        <div className="co-footer-inner">
+          <span>CohortOps · Academic Operations &amp; Learner Success Intelligence</span>
+          <span>Read-only Academic CRM Intelligence Layer · Scoped RBAC Enforced</span>
+        </div>
+      </footer>
     </div>
   )
 }

@@ -1,26 +1,29 @@
 # Consolidated Product Gap Register & Customer Validation Queue (P0–P5 + Commercial Readiness)
 
 - **Baseline Commit:** `749067fad5e98875ff46cf80d404300c21ddc283` (`p5-outcomes-readiness-20261223`)
+- **Stage A Approved Baseline:** `e20912d197510f71207657237bf3698cd6c3cb56` (`commercial-readiness-stage-a-20261225`)
+- **Stage B Active Branch:** `commercial-readiness-stage-b-20261225` (Steps 4–6 complete)
 - **P5 Maintainer Verdict:** `P5 — PASS WITH ACCEPTED LIMITATIONS — FUNCTIONAL DEVELOPMENT ACCEPTED.` (`P0–P5 — PLANNED FUNCTIONAL DEVELOPMENT COMPLETE FOR PROGRESSION.`, `Production rollout — OPEN / NOT APPROVED`)
-- **Stage A & §2 Review Status:** **Stage A prepared for maintainer review (formal approval pending).** §2 Competitor Research is **Complete with documented limitations — suitable for maintainer review** (`6` platforms researched, `13` public visual captures inspected; **Jisc Learning Analytics / Study Goal** and live authenticated customer SaaS portals remain unavailable for capture per [`COMPETITOR_EVIDENCE_REGISTER.md`](./COMPETITOR_EVIDENCE_REGISTER.md) and are tracked separately from product/engineering gaps below).
+- **Stage A & B Status:** **Stage A approved by maintainer; Step 4 UI/UX remediation (`UI-01`–`UI-09`), Step 5 BIA & Knoa showcase scenario, and Step 6 product demonstration completed (`Group A` frontend workflows resolved; `Group B` institutional/external rollout gates preserved open).** §2 Competitor Research remains documented with limitations (`6` platforms researched, `13` public visual captures inspected; **Jisc Learning Analytics / Study Goal** and live authenticated customer SaaS portals remain unavailable per [`COMPETITOR_EVIDENCE_REGISTER.md`](./COMPETITOR_EVIDENCE_REGISTER.md)).
 - **Preservation Guarantee:** All prior P1–P5 gap registers (`docs/gap-analysis/P1_GAP_REGISTER.md` through `P5_GAP_REGISTER.md`) remain completely preserved. This document consolidates every open gap and customer dependency for commercial & production qualification tracking.
 
 ---
 
 ## 1. Consolidated Product & Technical Gap Register
 
-### Group A — Deferred User Experience Gaps Targeted by Step 4 UI/UX Transformation
-*(Backend APIs and security controls already exist; Step 4 frontend enhancements address these experiences cleanly without relaxing security or altering business rules.)*
+### Group A — Step 4 UI/UX Remediation Items & Showcase Alignment *(Complete in Stage B Frontend)*
+*(Backend APIs and security controls remain preserved intact; Step 4 transformed these UI workflows cleanly without relaxing RBAC, scope, consent, or approval boundaries.)*
 
-| Gap ID | Originating Phase | Description & Impact | Priority | Owner | Target Resolution Stage |
+| Gap ID | Originating Phase | Description & Impact | Priority | Owner | Stage B Status |
 |---|---|---|---|---|---|
-| **P1-GAP-001** | P1 | Operations dashboard KPI drill-downs preserving institution/program/cohort filters. | Medium | Frontend / Product UX Lead | **Commercial Readiness — Step 4** |
-| **P1-GAP-002** | P1 | Dedicated Student / Learner 360 Profile UI wired to existing `GET /api/v1/learners/{id}` endpoint. | Medium | Frontend / Product UX Lead | **Commercial Readiness — Step 4** |
-| **P1-GAP-003** | P1 | Consolidated Counsellor Workspace eliminating raw UUID/revision manual lookup forms. | Medium | Frontend / Product UX Lead | **Commercial Readiness — Step 4** |
-| **P1-GAP-004** | P1 | User-facing People & Access management UI for existing `/access-grants` APIs (complementing P5 IdP Group UI). | Medium | Frontend / Access Admin UX Lead | **Commercial Readiness — Step 4** |
-| **P1-GAP-005** | P1 | Interactive Follow-Up lifecycle checklist/status UI wired to existing `/cases/{id}/follow-ups` & `PATCH` endpoints. | Medium | Frontend / Product UX Lead | **Commercial Readiness — Step 4** |
-| **P1-GAP-006** | P1 | Cohesive Intervention & Outcome UI with funnel charts, visual connected trail, and human-friendly playbook selection. | Medium | Frontend / Product UX Lead | **Commercial Readiness — Step 4** |
-| **P4-GAP-004** | P4 | Legacy P1 `"demo-counselor"` string assignee compatibility in demo fixture (mitigated in UI; align clean UUID seed in demo refresh). | Low | Demo Seed / QA Owner | **Commercial Readiness — Step 5 / Staging Seed Reset** |
+| **P1-GAP-001** | P1 | Operations dashboard KPI drill-downs preserving institution/program/cohort filters (`ExecutiveOverview.tsx`). | Medium | Frontend / Product UX Lead | **REMEDIATED IN STEP 4 UI (`UI-02`)** |
+| **P1-GAP-002** | P1 | Dedicated Student / Learner 360 Profile UI wired to existing `GET /api/v1/learners/{id}` endpoint (`LearnerDirectoryAndProfile.tsx`). | Medium | Frontend / Product UX Lead | **REMEDIATED IN STEP 4 UI (`UI-04`)** |
+| **P1-GAP-003** | P1 | Consolidated Counsellor Workspace eliminating raw UUID/revision manual lookup forms (`CounsellorCaseWorkspace.tsx`). | Medium | Frontend / Product UX Lead | **REMEDIATED IN STEP 4 UI (`UI-05`)** |
+| **P1-GAP-004** | P1 | User-facing People & Access management UI wired to `POST /access-grants/preview` and `POST /access-grants` (`P5GovernanceAndReadiness.tsx`; see `P1-GAP-004-READ` below for list endpoint). | Medium | Frontend / Access Admin UX Lead | **REMEDIATED IN STEP 4 UI (`UI-08`, write/preview wired)** |
+| **P1-GAP-004-READ** | Commercial Readiness (Step 4) | Existing backend exposes `POST /access-grants/preview` and `POST /access-grants`, but has no `GET /access-grants` collection endpoint to list existing per-user scoped grants alongside IdP group mappings without modifying P0–P5 APIs. | Low | Backend / Access Admin Lead | **OPEN — DEFERRED TO CONSOLIDATED BACKEND HARDENING** |
+| **P1-GAP-005** | P1 | Interactive Follow-Up lifecycle checklist/status UI wired to existing `/cases/{id}/follow-ups` & `PATCH` endpoints (`CounsellorCaseWorkspace.tsx`). | Medium | Frontend / Product UX Lead | **REMEDIATED IN STEP 4 UI (`UI-05`)** |
+| **P1-GAP-006** | P1 | Cohesive Intervention & Outcome UI with denominator-bound bars (`non-funnel`), visual 6-stage Connected Support Lifecycle trail, and human-friendly playbook selection (`P4TeamCapacity.tsx`, `P5OutcomeIntelligence.tsx`). | Medium | Frontend / Product UX Lead | **REMEDIATED IN STEP 4 UI (`UI-06` & `UI-07`)** |
+| **P4-GAP-004** | P4 | Legacy P1 `"demo-counselor"` string assignee compatibility in demo fixture; Step 5 `seed_bia_knoa_showcase.py` uses clean UUID advisor assignments (`Aarav Mehta`, `Priya Nair`), while legacy P1 institution compatibility fallback stays preserved in UI. | Low | Demo Seed / QA Owner | **MITIGATED IN STEP 4 UI & STEP 5 SHOWCASE** |
 
 ### Group B — Production Qualification, Environment & External Dependency Gates *(Remain Open & Unwaived)*
 *(Cannot be resolved through UI/UX redesign alone; block production rollout or live external enablement until customer/environment qualification closes.)*
